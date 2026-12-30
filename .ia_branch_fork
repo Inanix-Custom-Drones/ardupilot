@@ -1,0 +1,14 @@
+# Fichier a placer sous le nom  .ia_branch_fork  a la racine de la branche par defaut du depot
+# (ou dans une branche `ia-config`, si vous ne voulez rien ajouter a votre code).
+
+# N auditer que mes modifications, jamais tout le code d origine
+@fork
+
+# Depot d origine
+@upstream: https://github.com/ArduPilot/ardupilot.git
+
+# Une ligne par fusion a suivre :  MA-BRANCHE -> BRANCHE-D-ORIGINE
+@merge: firmware_drones_4.7 -> ArduPilot-4.7
+@merge: master -> master
+@merge: inanix_4.7_acuated    -> ArduPilot-4.7
+@merge: inanix_4.7   -> ArduPilot-4.7
