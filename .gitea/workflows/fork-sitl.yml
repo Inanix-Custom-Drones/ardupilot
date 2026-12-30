@@ -46,6 +46,9 @@ jobs:
       # Vehicules : copter plane rover sub heli antennatracker blimp
       CARTES: |
         INANIXH743V1 copter
+        INANIXH743V1 heli
+        INANIXH743V1 plane
+        INANIXH743V1 rover
     steps:
       - name: Code et sous-modules
         shell: bash
