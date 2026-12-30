@@ -1,0 +1,4 @@
+INANIXH743V1    copter -- --enable-scripting     # options de ./waf configure après « -- »
+INANIXH743V1    heli -- --enable-scripting     # options de ./waf configure après « -- »
+INANIXH743V1    plane -- --enable-scripting     # options de ./waf configure après « -- »
+INANIXH743V1    rover -- --enable-scripting     # options de ./waf configure après « -- »
