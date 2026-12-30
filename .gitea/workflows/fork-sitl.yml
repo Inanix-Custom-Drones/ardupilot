@@ -1,10 +1,12 @@
 # A placer dans VOTRE branche : .gitea/workflows/fork-sitl.yml
-# Compile la branche de chaque PR (simulateur + carte cible). Aucune action JavaScript : l image ArduPilot suffit.
+# Compile chaque PR, et chaque commit ou merge sur la branche principale (simulateur + cartes cibles). Aucune action JavaScript : l image ArduPilot suffit.
 # Image : la version est celle du fichier .github/workflows/test_sitl_copter.yml d ArduPilot-4.7. A aligner a chaque version.
 name: fork-sitl
 
 on:
   pull_request:
+  push:
+    branches: [firmware_drones_4.7]   # <- branche(s) compilee(s) a chaque commit ou merge
   workflow_dispatch:
 
 jobs:
@@ -40,7 +42,10 @@ jobs:
     runs-on: ubuntu-latest
     container: ardupilot/ardupilot-dev-chibios:v0.1.3
     env:
-      CARTE: INANIXH743V1            # <- votre carte (liste : ./waf list_boards)
+      # Une ligne par carte : <carte> <vehicule> [<vehicule>...]   (liste des cartes : ./waf list_boards)
+      # Vehicules : copter plane rover sub heli antennatracker blimp
+      CARTES: |
+        INANIXH743V1 copter
     steps:
       - name: Code et sous-modules
         shell: bash
@@ -58,7 +63,20 @@ jobs:
       - name: Compilation pour la carte
         shell: bash
         run: |
-          set -e
           export PATH="/opt/gcc-arm-none-eabi-10/bin:$PATH"
-          ./waf configure --board "$CARTE"
-          ./waf copter
+          rc=0; bilan=""
+          while read -r carte vehicules; do
+            [ -n "$carte" ] || continue
+            if [ -z "$vehicules" ]; then
+              rc=1; bilan+="ECHEC  $carte (aucun vehicule indique)"$'\n'; continue
+            fi
+            if ! ./waf configure --board "$carte" </dev/null; then
+              rc=1; bilan+="ECHEC  $carte (configure)"$'\n'; continue
+            fi
+            for v in $vehicules; do
+              if ./waf "$v" </dev/null; then bilan+="OK     $carte -> $v"$'\n'
+              else rc=1; bilan+="ECHEC  $carte -> $v"$'\n'; fi
+            done
+          done <<< "$CARTES"
+          echo "===== Bilan"; printf '%s' "$bilan"
+          exit $rc
