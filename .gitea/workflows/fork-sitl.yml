@@ -1,0 +1,64 @@
+# A placer dans VOTRE branche : .gitea/workflows/fork-sitl.yml
+# Compile la branche de chaque PR (simulateur + carte cible). Aucune action JavaScript : l image ArduPilot suffit.
+# Image : la version est celle du fichier .github/workflows/test_sitl_copter.yml d ArduPilot-4.7. A aligner a chaque version.
+name: fork-sitl
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  sitl:
+    runs-on: ubuntu-latest
+    container: ardupilot/ardupilot-dev-base:v0.1.3
+    steps:
+      - name: Code et sous-modules
+        shell: bash
+        env:
+          JETON: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -e
+          git config --global --add safe.directory '*'
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL/:\/\//:\/\/oauth2:$JETON@}/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth 1 origin "$COMMIT"
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1
+      - name: Aucun marqueur de conflit oublie
+        shell: bash
+        run: |
+          if git grep -nE '^(<{7} .*\(PERSO\)|>{7} .*\(AMONT\))'; then echo "Zones de conflit non tranchees"; exit 1; fi
+      - name: Compilation du simulateur
+        shell: bash
+        run: |
+          set -e
+          ./waf configure --board sitl
+          ./waf build --target bin/arducopter
+
+  carte:
+    runs-on: ubuntu-latest
+    container: ardupilot/ardupilot-dev-chibios:v0.1.3
+    env:
+      CARTE: INANIXH743V1            # <- votre carte (liste : ./waf list_boards)
+    steps:
+      - name: Code et sous-modules
+        shell: bash
+        env:
+          JETON: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -e
+          git config --global --add safe.directory '*'
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL/:\/\//:\/\/oauth2:$JETON@}/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth 1 origin "$COMMIT"
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1
+      - name: Compilation pour la carte
+        shell: bash
+        run: |
+          set -e
+          export PATH="/opt/gcc-arm-none-eabi-10/bin:$PATH"
+          ./waf configure --board "$CARTE"
+          ./waf copter
