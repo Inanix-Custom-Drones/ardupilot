@@ -1,6 +1,6 @@
 #include "AP_Scripting_config.h"
 
-#if AP_SCRIPTING_ENABLED
+#if AP_SCRIPTING_LUA_ENABLED
 
 #include "AP_Scripting_helpers.h"
 #include <AP_Scripting/lua_generated_bindings.h>
@@ -19,18 +19,14 @@ int lua_new_Parameter(lua_State *L) {
         name = luaL_checkstring(L, 1);
     }
 
-    // This chunk is the same as the auto generated constructor
-    void *ud = lua_newuserdata(L, sizeof(Parameter));
-    new (ud) Parameter();
-    luaL_getmetatable(L, "Parameter");
-    lua_setmetatable(L, -2);
+    auto *p = new_Parameter(L);
 
     if (args == 0) {
         // no arguments, nothing to do
         return 1;
     }
 
-    if (!static_cast<Parameter*>(ud)->init(name)) {
+    if (!p->init(name)) {
         return luaL_error(L, "No parameter: %s", name);
     }
 
@@ -40,10 +36,13 @@ int lua_new_Parameter(lua_State *L) {
 // init by name
 bool Parameter::init(const char *name)
 {
-    vp = AP_Param::find(name, &vtype);
-    if (vp == nullptr) {
+    AP_Param::FoundParamInfo found;
+    if (!AP_Param::find(name, found)) {
+        vp = nullptr;
         return false;
     }
+    vp = found.param;
+    vtype = found.var_type;
     return true;
 }
 
@@ -265,7 +264,7 @@ int DroneCAN_Handle::request(lua_State *L)
 #if CANARD_ENABLE_CANFD
     transfer.canfd = h->canfd;
 #endif
-    transfer.timeout_ms = 10;
+    transfer.timeout_ms = 100;
 
     WITH_SEMAPHORE(iface.get_sem_rx());
 
@@ -323,8 +322,8 @@ bool DroneCAN_Handle::Subscriber::handle_message(const CanardRxTransfer& transfe
 {
     if (transfer.transfer_type == CanardTransferTypeResponse &&
         (node_id != transfer.source_node_id ||
-         ((transfer.transfer_id+1)&0xFF) != handle->transfer_id)) {
-        // not from right node, or not right transfer ID
+         ((transfer.transfer_id+1)&0x1F) != handle->transfer_id)) {
+        // not from right node, or not right transfer ID (5 bits, wraps at 32)
         return false;
     }
 
@@ -445,11 +444,7 @@ int DroneCAN_Handle::new_handle(lua_State *L)
         return 0;
     }
 
-    // This chunk is the same as the auto generated constructor
-    void *ud = lua_newuserdata(L, sizeof(DroneCAN_Handle));
-    new (ud) DroneCAN_Handle();
-
-    auto *h = static_cast<DroneCAN_Handle*>(ud);
+    auto *h = new_DroneCAN_Handle(L);
 
     h->dc = dc;
     h->signature = sig;
@@ -458,12 +453,9 @@ int DroneCAN_Handle::new_handle(lua_State *L)
     h->canfd = send_canfd;
 #endif
 
-    luaL_getmetatable(L, "DroneCAN_Handle");
-    lua_setmetatable(L, -2);
-
     return 1;
 }
 
 #endif // HAL_ENABLE_DRONECAN_DRIVERS
 
-#endif  // AP_SCRIPTING_ENABLED
+#endif  // AP_SCRIPTING_LUA_ENABLED

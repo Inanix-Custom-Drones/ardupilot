@@ -16,9 +16,9 @@ static uint32_t land_detector_count = 0;
 void Copter::update_land_and_crash_detectors()
 {
     // update 1hz filtered acceleration
-    Vector3f accel_ef = ahrs.get_accel_ef();
-    accel_ef.z += GRAVITY_MSS;
-    land_accel_ef_filter.apply(accel_ef, scheduler.get_loop_period_s());
+    Vector3f accel_ef_mss = ahrs.get_accel_ef();
+    accel_ef_mss.z += GRAVITY_MSS;
+    land_accel_ef_filter.apply(accel_ef_mss, scheduler.get_loop_period_s());
 
     update_land_detector();
 
@@ -60,7 +60,10 @@ void Copter::update_land_detector()
         if (!flightmode->is_taking_off() && motors->get_takeoff_collective() && motors->get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED) {
 #else
         // if throttle output is high then clear landing flag
-        if (!flightmode->is_taking_off() && motors->get_throttle_out() > get_non_takeoff_throttle() && motors->get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED) {
+        if (!flightmode->is_taking_off() &&                            // flight mode has not detected a takeoff
+            !motors->limit.throttle_lower &&                           // desired throttle output is above the minimum
+            motors->get_throttle_out() > get_non_takeoff_throttle() && // actual throttle output is above the non-takeoff threshold
+            motors->get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED) {   // motors have spooled up
             // this should never happen because take-off should be detected at the flight mode level
             // this here to highlight there is a bug or missing take-off detection
             INTERNAL_ERROR(AP_InternalError::error_t::flow_of_control);
@@ -86,7 +89,7 @@ void Copter::update_land_detector()
 #if MODE_AUTOROTATE_ENABLED
                                     || (flightmode->mode_number() == Mode::Number::AUTOROTATE && motors->get_below_land_min_coll())
 #endif
-                                    || ((!get_force_flying() || landing) && motors->limit.throttle_lower && pos_control->get_vel_desired_NEU_ms().z < 0.0f);
+                                    || ((!get_force_flying() || landing) && motors->limit.throttle_lower && pos_control->get_vel_desired_U_ms() < 0.0f);
         bool throttle_mix_at_min = true;
 #else
         // check that the average throttle output is near minimum (less than 12.5% hover throttle)
@@ -94,7 +97,7 @@ void Copter::update_land_detector()
         bool throttle_mix_at_min = attitude_control->is_throttle_mix_min();
         // set throttle_mix_at_min to true because throttle is never at mix min in airmode
         // increase land_trigger_sec when using airmode
-        if (flightmode->has_manual_throttle() && air_mode == AirMode::AIRMODE_ENABLED) {
+        if (flightmode->has_manual_throttle() && air_mode_active()) {
             land_trigger_sec = LAND_AIRMODE_DETECTOR_TRIGGER_SEC;
             throttle_mix_at_min = true;
         }
@@ -227,6 +230,7 @@ void Copter::set_land_complete(bool b)
 
     // tell AHRS flying state
     set_likely_flying(!b);
+    ahrs.set_vehicle_landed(b);
 
     if (!b) {
         // not landed, no further action
@@ -289,7 +293,7 @@ void Copter::update_throttle_mix()
 
     if (flightmode->has_manual_throttle()) {
         // manual throttle
-        if (channel_throttle->get_control_in() <= 0 && air_mode != AirMode::AIRMODE_ENABLED) {
+        if (channel_throttle->get_control_in() <= 0 && !air_mode_active()) {
             attitude_control->set_throttle_mix_min();
         } else {
             attitude_control->set_throttle_mix_man();
@@ -309,13 +313,13 @@ void Copter::update_throttle_mix()
         const bool accel_moving = (land_accel_ef_filter.get().length() > LAND_CHECK_ACCEL_MOVING);
 
         // check for requested descent
-        bool descent_not_demanded = pos_control->get_vel_desired_NEU_ms().z >= 0.0f;
+        bool descent_not_demanded = pos_control->get_vel_desired_U_ms() >= 0.0f;
 
         // check if landing
         const bool landing = flightmode->is_landing();
 
         if (((large_angle_request || get_force_flying()) && !landing) || large_angle_error || accel_moving || descent_not_demanded) {
-            attitude_control->set_throttle_mix_max(pos_control->get_vel_U_control_ratio());
+            attitude_control->set_throttle_mix_max(pos_control->get_vel_D_control_ratio());
         } else {
             attitude_control->set_throttle_mix_min();
         }

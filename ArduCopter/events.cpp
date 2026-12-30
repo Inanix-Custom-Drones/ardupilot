@@ -16,27 +16,27 @@ void Copter::failsafe_radio_on_event()
 
     // set desired action based on FS_THR_ENABLE parameter
     FailsafeAction desired_action;
-    switch (g.failsafe_throttle) {
-        case FS_THR_DISABLED:
+    switch ((FS_THR_Action)g.failsafe_throttle) {
+        case FS_THR_Action::DISABLED:
             desired_action = FailsafeAction::NONE;
             break;
-        case FS_THR_ENABLED_ALWAYS_RTL:
-        case FS_THR_ENABLED_CONTINUE_MISSION:
+        case FS_THR_Action::ALWAYS_RTL:
+        case FS_THR_Action::CONTINUE_MISSION:
             desired_action = FailsafeAction::RTL;
             break;
-        case FS_THR_ENABLED_ALWAYS_SMARTRTL_OR_RTL:
+        case FS_THR_Action::ALWAYS_SMARTRTL_OR_RTL:
             desired_action = FailsafeAction::SMARTRTL;
             break;
-        case FS_THR_ENABLED_ALWAYS_SMARTRTL_OR_LAND:
+        case FS_THR_Action::ALWAYS_SMARTRTL_OR_LAND:
             desired_action = FailsafeAction::SMARTRTL_LAND;
             break;
-        case FS_THR_ENABLED_ALWAYS_LAND:
+        case FS_THR_Action::ALWAYS_LAND:
             desired_action = FailsafeAction::LAND;
             break;
-        case FS_THR_ENABLED_AUTO_RTL_OR_RTL:
+        case FS_THR_Action::AUTO_RTL_OR_RTL:
             desired_action = FailsafeAction::AUTO_DO_LAND_START;
             break;
-        case FS_THR_ENABLED_BRAKE_OR_LAND:
+        case FS_THR_Action::BRAKE_OR_LAND:
             desired_action = FailsafeAction::BRAKE_LAND;
             break;
         default:
@@ -65,8 +65,13 @@ void Copter::failsafe_radio_on_event()
         announce_failsafe("Radio", "Continuing Auto");
         desired_action = FailsafeAction::NONE;
 
-    } else if ((flightmode->in_guided_mode()) && failsafe_option(FailsafeOption::RC_CONTINUE_IF_GUIDED)) {
-        // Allow guided mode to continue when FS_OPTIONS is set to continue in guided mode
+    } else if ((flightmode->mode_number() == Mode::Number::FOLLOW) && failsafe_option(FailsafeOption::RC_CONTINUE_IF_GUIDED_OR_FOLLOW)) {
+        // Allow follow mode to continue when FS_OPTIONS is set to continue in guided or follow mode
+        announce_failsafe("Radio", "Continuing Follow Mode");
+        desired_action = FailsafeAction::NONE;
+
+    } else if ((flightmode->in_guided_mode()) && failsafe_option(FailsafeOption::RC_CONTINUE_IF_GUIDED_OR_FOLLOW)) {
+        // Allow guided mode to continue when FS_OPTIONS is set to continue in guided or follow mode
         announce_failsafe("Radio", "Continuing Guided Mode");
         desired_action = FailsafeAction::NONE;
 
@@ -103,7 +108,7 @@ void Copter::handle_battery_failsafe(const char *type_str, const int8_t action)
     FailsafeAction desired_action = (FailsafeAction)action;
 
     // Conditions to deviate from BATT_FS_XXX_ACT parameter setting
-    if (should_disarm_on_failsafe()) {
+    if (should_disarm_on_failsafe() && desired_action != FailsafeAction::NONE) {
         // should immediately disarm when we're on the ground
         arming.disarm(AP_Arming::Method::BATTERYFAILSAFE);
         desired_action = FailsafeAction::NONE;
@@ -126,7 +131,7 @@ void Copter::handle_battery_failsafe(const char *type_str, const int8_t action)
 void Copter::failsafe_gcs_check()
 {
     // Bypass GCS failsafe checks if disabled or GCS never connected
-    if (g.failsafe_gcs == FS_GCS_DISABLED) {
+    if (g.failsafe_gcs == FS_GCS_Action::DISABLED) {
         return;
     }
 
@@ -167,27 +172,27 @@ void Copter::failsafe_gcs_on_event(void)
 
     // convert the desired failsafe response to the FailsafeAction enum
     FailsafeAction desired_action;
-    switch (g.failsafe_gcs) {
-        case FS_GCS_DISABLED:
+    switch ((FS_GCS_Action)g.failsafe_gcs) {
+        case FS_GCS_Action::DISABLED:
             desired_action = FailsafeAction::NONE;
             break;
-        case FS_GCS_ENABLED_ALWAYS_RTL:
-        case FS_GCS_ENABLED_CONTINUE_MISSION:
+        case FS_GCS_Action::ALWAYS_RTL:
+        case FS_GCS_Action::CONTINUE_MISSION:
             desired_action = FailsafeAction::RTL;
             break;
-        case FS_GCS_ENABLED_ALWAYS_SMARTRTL_OR_RTL:
+        case FS_GCS_Action::ALWAYS_SMARTRTL_OR_RTL:
             desired_action = FailsafeAction::SMARTRTL;
             break;
-        case FS_GCS_ENABLED_ALWAYS_SMARTRTL_OR_LAND:
+        case FS_GCS_Action::ALWAYS_SMARTRTL_OR_LAND:
             desired_action = FailsafeAction::SMARTRTL_LAND;
             break;
-        case FS_GCS_ENABLED_ALWAYS_LAND:
+        case FS_GCS_Action::ALWAYS_LAND:
             desired_action = FailsafeAction::LAND;
             break;
-        case FS_GCS_ENABLED_AUTO_RTL_OR_RTL:
+        case FS_GCS_Action::AUTO_RTL_OR_RTL:
             desired_action = FailsafeAction::AUTO_DO_LAND_START;
             break;
-        case FS_GCS_ENABLED_BRAKE_OR_LAND:
+        case FS_GCS_Action::BRAKE_OR_LAND:
             desired_action = FailsafeAction::BRAKE_LAND;
             break;
         default: // if an invalid parameter value is set, the fallback is RTL
@@ -309,7 +314,7 @@ void Copter::failsafe_terrain_on_event()
 // check for gps glitch failsafe
 void Copter::gpsglitch_check()
 {
-    const bool gps_glitching = AP::ahrs().has_status(AP_AHRS::Status::GPS_GLITCHING);
+    const bool gps_glitching = AP::ahrs().configured_backend_has_status(AP_AHRS::Status::GPS_GLITCHING);
 
     // log start or stop of gps glitch.  AP_Notify update is handled from within AP_AHRS
     if (ap.gps_glitching != gps_glitching) {
@@ -331,7 +336,7 @@ void Copter::failsafe_deadreckon_check()
     const char* dr_prefix_str = "Dead Reckoning";
 
     // get EKF filter status
-    const bool ekf_dead_reckoning = AP::ahrs().has_status(AP_AHRS::Status::DEAD_RECKONING);
+    const bool ekf_dead_reckoning = AP::ahrs().configured_backend_has_status(AP_AHRS::Status::DEAD_RECKONING);
 
     // alert user to start or stop of dead reckoning
     const uint32_t now_ms = AP_HAL::millis();
@@ -367,7 +372,7 @@ void Copter::failsafe_deadreckon_check()
         failsafe.deadreckon = ekf_dead_reckoning;
 
         // only take action in modes requiring position estimate
-        if (failsafe.deadreckon && copter.flightmode->requires_GPS()) {
+        if (failsafe.deadreckon && copter.flightmode->requires_position()) {
 
             // log error
             LOGGER_WRITE_ERROR(LogErrorSubsystem::FAILSAFE_DEADRECKON, LogErrorCode::FAILSAFE_OCCURRED);
@@ -461,9 +466,11 @@ void Copter::set_mode_brake_or_land_with_pause(ModeReason reason)
 }
 
 bool Copter::should_disarm_on_failsafe() {
+#if ARMING_DELAY_MS > 0
     if (ap.in_arming_delay) {
         return true;
     }
+#endif
 
     switch (flightmode->mode_number()) {
         case Mode::Number::STABILIZE:

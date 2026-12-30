@@ -2,7 +2,7 @@
 
 #include "AP_Proximity_Backend.h"
 
-#if HAL_PROXIMITY_ENABLED && AP_SCRIPTING_ENABLED
+#if HAL_PROXIMITY_ENABLED && AP_EXTERNAL_BINDING_ENABLED
 
 class AP_Proximity_Scripting : public AP_Proximity_Backend
 {
@@ -15,8 +15,8 @@ public:
     void update(void) override;
 
     // get maximum and minimum distances (in meters) of sensor
-    float distance_max() const override { return _distance_max; }
-    float distance_min() const override { return _distance_min; }
+    float distance_max_m() const override { return _distance_max; }
+    float distance_min_m() const override { return _distance_min; }
 
     // Set max and min range of the sensor. only needs to be set once
     bool set_distance_min_max(float min, float max) override;
@@ -48,4 +48,4 @@ private:
     float _distance_max;
 };
 
-#endif // HAL_PROXIMITY_ENABLED && AP_SCRIPTING_ENABLED
+#endif // HAL_PROXIMITY_ENABLED && AP_EXTERNAL_BINDING_ENABLED

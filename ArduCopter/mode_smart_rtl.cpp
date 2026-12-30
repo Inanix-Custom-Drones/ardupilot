@@ -9,27 +9,58 @@
  * Once the copter is close to home, it will run a standard land controller.
  */
 
+// Return true if this mode is enabled, used by MAVLink available modes
+bool ModeSmartRTL::enabled() const
+{
+    return g2.smart_rtl.enabled();
+}
+
 bool ModeSmartRTL::init(bool ignore_checks)
 {
-    if (g2.smart_rtl.is_active()) {
+    if (enabled() && g2.smart_rtl.is_active()) {
         // initialise waypoint and spline controller
         wp_nav->wp_and_spline_init_m();
 
         // set current target to a reasonable stopping point
-        Vector3p stopping_point_neu_m;
-        pos_control->get_stopping_point_NE_m(stopping_point_neu_m.xy());
-        pos_control->get_stopping_point_U_m(stopping_point_neu_m.z);
-        wp_nav->set_wp_destination_NEU_m(stopping_point_neu_m);
+        Vector3p stopping_point_ned_m;
+        pos_control->get_stopping_point_NE_m(stopping_point_ned_m.xy());
+        pos_control->get_stopping_point_D_m(stopping_point_ned_m.z);
+        wp_nav->set_wp_destination_NED_m(stopping_point_ned_m);
 
         // initialise yaw to obey user parameter
         auto_yaw.set_mode_to_default(true);
 
         // wait for cleanup of return path
-        smart_rtl_state = SubMode::WAIT_FOR_PATH_CLEANUP;
+        set_submode(SubMode::WAIT_FOR_PATH_CLEANUP);
         return true;
     }
 
     return false;
+}
+
+// set_submode - the only writer of smart_rtl_state; runs the stage's entry init
+void ModeSmartRTL::set_submode(SubMode submode)
+{
+    smart_rtl_state = submode;
+
+    switch (submode) {
+    case SubMode::WAIT_FOR_PATH_CLEANUP:
+        // initialised in init()
+        break;
+    case SubMode::PATH_FOLLOW:
+        path_follow_last_pop_fail_ms = 0;
+        break;
+    case SubMode::PRELAND_POSITION:
+        // wp destination is data-dependent and set by the caller
+        break;
+    case SubMode::DESCEND:
+        set_descent_target_alt(get_alt_final_m() * 100);
+        descent_start();
+        break;
+    case SubMode::LAND:
+        land_start();
+        break;
+    }
 }
 
 // perform cleanup required when leaving smart_rtl
@@ -77,13 +108,12 @@ void ModeSmartRTL::wait_cleanup_run()
     // hover at current target position
     motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
     wp_nav->update_wpnav();
-    pos_control->update_U_controller();
+    pos_control->D_update_controller();
     attitude_control->input_thrust_vector_heading(pos_control->get_thrust_vector(), auto_yaw.get_heading());
 
     // check if return path is computed and if yes, begin journey home
     if (g2.smart_rtl.request_thorough_cleanup()) {
-        path_follow_last_pop_fail_ms = 0;
-        smart_rtl_state = SubMode::PATH_FOLLOW;
+        set_submode(SubMode::PATH_FOLLOW);
     }
 }
 
@@ -105,7 +135,7 @@ void ModeSmartRTL::path_follow_run()
             if (g2.smart_rtl.get_num_points() == 0) {
                 // this is the very last point, add 2m to the target alt and move to pre-land state
                 dest_NED.z -= 2.0f;
-                smart_rtl_state = SubMode::PRELAND_POSITION;
+                set_submode(SubMode::PRELAND_POSITION);
                 wp_nav->set_wp_destination_NED_m(dest_NED);
             } else {
                 // peek at the next point.  this can fail if the IO task currently has the path semaphore
@@ -128,7 +158,7 @@ void ModeSmartRTL::path_follow_run()
             // We should never get here; should always have at least
             // two points and the "zero points left" is handled above.
             INTERNAL_ERROR(AP_InternalError::error_t::flow_of_control);
-            smart_rtl_state = SubMode::PRELAND_POSITION;
+            set_submode(SubMode::PRELAND_POSITION);
         } else if (path_follow_last_pop_fail_ms == 0) {
             // first time we've failed to pop off (ever, or after a success)
             path_follow_last_pop_fail_ms = AP_HAL::millis();
@@ -136,14 +166,14 @@ void ModeSmartRTL::path_follow_run()
             // we failed to pop a point off for 10 seconds.  This is
             // almost certainly a bug.
             INTERNAL_ERROR(AP_InternalError::error_t::flow_of_control);
-            smart_rtl_state = SubMode::PRELAND_POSITION;
+            set_submode(SubMode::PRELAND_POSITION);
         }
     }
 
     // update controllers
     motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
     wp_nav->update_wpnav();
-    pos_control->update_U_controller();
+    pos_control->D_update_controller();
 
     // call attitude controller with auto yaw
     attitude_control->input_thrust_vector_heading(pos_control->get_thrust_vector(), auto_yaw.get_heading());
@@ -154,20 +184,17 @@ void ModeSmartRTL::pre_land_position_run()
     // if we are close to 2m above start point, we are ready to land.
     if (wp_nav->reached_wp_destination()) {
         // choose descend and hold, or land based on user parameter rtl_alt_final_cm
-        if (g.rtl_alt_final_cm <= 0 || copter.failsafe.radio) {
-            land_start();
-            smart_rtl_state = SubMode::LAND;
+        if (get_alt_final_m() <= 0 || copter.failsafe.radio) {
+            set_submode(SubMode::LAND);
         } else {
-            set_descent_target_alt(copter.g.rtl_alt_final_cm);
-            descent_start();
-            smart_rtl_state = SubMode::DESCEND;
+            set_submode(SubMode::DESCEND);
         }
     }
 
     // update controllers
     motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
     wp_nav->update_wpnav();
-    pos_control->update_U_controller();
+    pos_control->D_update_controller();
     attitude_control->input_thrust_vector_heading(pos_control->get_thrust_vector(), auto_yaw.get_heading());
 }
 
@@ -179,7 +206,7 @@ void ModeSmartRTL::save_position()
     copter.g2.smart_rtl.update(copter.position_ok(), should_save_position);
 }
 
-bool ModeSmartRTL::get_wp(Location& destination) const
+bool ModeSmartRTL::get_nav_target(NavTarget& target) const
 {
     // provide target in states which use wp_nav
     switch (smart_rtl_state) {
@@ -187,7 +214,7 @@ bool ModeSmartRTL::get_wp(Location& destination) const
     case SubMode::PATH_FOLLOW:
     case SubMode::PRELAND_POSITION:
     case SubMode::DESCEND:
-        return wp_nav->get_wp_destination_loc(destination);
+        return get_wpnav_target(target, false);
     case SubMode::LAND:
         return false;
     }

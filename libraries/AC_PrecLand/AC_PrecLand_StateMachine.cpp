@@ -170,9 +170,9 @@ AC_PrecLand_StateMachine::Status AC_PrecLand_StateMachine::retry_landing(Vector3
     Vector3p go_to_pos;
     const RetryAction retry_action = _precland->get_retry_behaviour();
     if (retry_action == RetryAction::GO_TO_TARGET_LOC) {
-        _precland->get_last_detected_landing_pos(go_to_pos);
+        _precland->get_last_detected_landing_pos_NED_m(go_to_pos);
     } else if (retry_action == RetryAction::GO_TO_LAST_LOC) {
-        _precland->get_last_vehicle_pos_when_target_detected(go_to_pos);
+        _precland->get_last_vehicle_pos_when_target_detected_NED_m(go_to_pos);
     }
 
     // add a little bit offset so the vehicle climbs slightly higher than where it was
@@ -214,9 +214,16 @@ AC_PrecLand_StateMachine::Status AC_PrecLand_StateMachine::retry_landing(Vector3
             return Status::ERROR;
         }
         // z_target is in "D" frame
-        const float z_target = go_to_pos.z + RETRY_OFFSET_ALT_M;
+        const auto z_target = go_to_pos.z + RETRY_OFFSET_ALT_M;
         retry_pos_m = Vector3p{pos.x, pos.y, z_target};
+#if CONFIG_HAL_BOARD == HAL_BOARD_QURT
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wabsolute-value"
+#endif
         if (fabsf(pos.z - retry_pos_m.z) < MAX_POS_ERROR_M) {
+#if CONFIG_HAL_BOARD == HAL_BOARD_QURT
+#pragma clang diagnostic pop
+#endif
             // we have descended to the original height where we started the climb from
             _retry_state = RetryLanding::COMPLETE;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "PrecLand: Retry Completed");

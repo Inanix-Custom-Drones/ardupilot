@@ -25,7 +25,7 @@
    FOLLP_TURN_DEG - if the target is more than this many degrees left or right, assume it's turning
 --]]
 
-SCRIPT_VERSION = "4.7.0-073"
+SCRIPT_VERSION = "4.7.0-080"
 SCRIPT_NAME = "Plane Follow"
 SCRIPT_NAME_SHORT = "PFollow"
 
@@ -45,18 +45,35 @@ MAV_DATA_STREAM = { MAV_DATA_STREAM_ALL=0, MAV_DATA_STREAM_RAW_SENSORS=1, MAV_DA
                      MAV_DATA_STREAM_RAW_CONTROLLER=4, MAV_DATA_STREAM_POSITION=6, MAV_DATA_STREAM_EXTRA1=10, MAV_DATA_STREAM_EXTRA2=11 }
 
 FLIGHT_MODE = {AUTO=10, RTL=11, LOITER=12, GUIDED=15, QHOVER=18, QLOITER=19, QRTL=21}
+MODE_REASON = {FENCE_BREACHED=10} -- from AP_Vehicle/ModeReason.h
 
 local ahrs_eas2tas = ahrs:get_EAS2TAS()
-local windspeed_vector = ahrs:wind_estimate()
+-- assume zero wind if we have no estimate; this is only used to derive an
+-- airspeed vector from the ground velocity
+local windspeed_vector = ahrs:get_wind() or Vector3f()
 
 local now_ms = millis()
 local now_target_heading_ms = now_ms
 local now_follow_lost_ms = now_ms
 local now_heading_ms = now_ms
+local now_xt_params_ms = now_ms
+local xt_pid_active = false
 local too_close_follow_up = 0
 local save_target_heading1 = -400.0
 local save_target_heading2 = -400.0
 local tight_turn = false
+local last_target_attitude = nil
+local ATTITUDE_MAX_AGE_MS = 1000
+local ATTITUDE_LOOKAHEAD_S = 1.0
+local ATTITUDE_MAX_ROLL = 1.2
+local ATTITUDE_MIN_ROLL = 0.05
+local hdg_ff_gain = 1.0
+local hdg_ff_roll = 0.0 -- filtered roll of the target in radians
+local hdg_ff = 0.0 -- heading feed-forward in degrees
+local HDG_FF_FILTER_S = 1.0 -- time constant of the filter on the target's roll
+local HDG_FF_SLEW_DEG_S = 20.0 -- the most the feed-forward may change per second
+local HDG_FF_MAX_ROLL_DEG = 45 -- the bank limit the script's heading acceleration (10 m/s/s) allows
+local HDG_FF_MAX_DEG = 90 -- limit on the heading offset, so a low GUIDED_P cannot wrap it past 180
 
 local PARAM_TABLE_KEY = 123
 local PARAM_TABLE_PREFIX = "FOLLP_"
@@ -86,6 +103,7 @@ local foll_alt_type = FOLL_ALT_TYPE:get()
   // @Param: FOLLP_FAIL_MODE
   // @DisplayName: Plane Follow lost target mode
   // @Description: Mode to switch to if the target is lost (no signal or > FOLL_DIST_MAX). 
+  // @Values: 0:Manual,1:CIRCLE,2:STABILIZE,3:TRAINING,4:ACRO,5:FBWA,6:FBWB,7:CRUISE,8:AUTOTUNE,10:Auto,11:RTL,12:Loiter,13:TAKEOFF,17:QSTABILIZE,18:QHOVER,19:QLOITER,20:QLAND,21:QRTL,22:QAUTOTUNE,23:QACRO,24:THERMAL,25:Loiter to QLand,26:AUTOLAND,27:Glide
   // @User: Standard
 --]]
 FOLLP_FAIL_MODE = bind_add_param('FAIL_MODE', 1, FLIGHT_MODE.RTL)
@@ -94,6 +112,7 @@ FOLLP_FAIL_MODE = bind_add_param('FAIL_MODE', 1, FLIGHT_MODE.RTL)
   // @Param: FOLLP_EXIT_MODE
   // @DisplayName: Plane Follow exit mode
   // @Description: Mode to switch to when follow mode is exited normally
+  // @Values: 0:Manual,1:CIRCLE,2:STABILIZE,3:TRAINING,4:ACRO,5:FBWA,6:FBWB,7:CRUISE,8:AUTOTUNE,10:Auto,11:RTL,12:Loiter,13:TAKEOFF,17:QSTABILIZE,18:QHOVER,19:QLOITER,20:QLAND,21:QRTL,22:QAUTOTUNE,23:QACRO,24:THERMAL,25:Loiter to QLand,26:AUTOLAND,27:Glide
   // @User: Standard
 --]]
 FOLLP_EXIT_MODE = bind_add_param('EXIT_MODE', 2, FLIGHT_MODE.LOITER)
@@ -136,7 +155,7 @@ FOLLP_TURN_DEG = bind_add_param("TURN_DEG", 6, 15)
 --[[
     // @Param: FOLLP_DIST_CLOSE
     // @DisplayName: Plane Follow Scripting Close Distance
-    // @Description: When closer than this distance assume we track by heading
+    // @Description: When closer than this distance assume we track by heading. A target more than 4 times this distance away is steered at by position, ignoring its heading and roll
     // @Range: 0 100
     // @Units: m
 --]]
@@ -221,7 +240,7 @@ FOLLP_LKAHD = bind_add_param("LKAHD", 16, 3)
     // @Description: Set this switch to simulate losing telemetry from the other vehicle
     // @Range: 300 307
 --]]
-FOLLP_SIM_TLF_FN = bind_add_param("SIM_TlF_FN", 17, 302)
+FOLLP_SIM_TLF_FN = bind_add_param("SIM_TLF_FN", 17, 302)
 
 --[[
     // @Param: FOLLP_XT_P
@@ -229,7 +248,7 @@ FOLLP_SIM_TLF_FN = bind_add_param("SIM_TlF_FN", 17, 302)
     // @Description: P term for the crosstrack/heading PID controller
     // @Range: 0 1
 --]]
-FOLLP_XT_P = bind_add_param("XT_P", 20, 0.8)
+FOLLP_XT_P = bind_add_param("XT_P", 20, 0.4)
 
 --[[
     // @Param: FOLLP_XT_I
@@ -237,15 +256,15 @@ FOLLP_XT_P = bind_add_param("XT_P", 20, 0.8)
     // @Description: I term for the crosstrack/heading PID controller
     // @Range: 0 1
 --]]
-FOLLP_XT_I = bind_add_param("XT_I", 21, 0.01)
+FOLLP_XT_I = bind_add_param("XT_I", 21, 0)
 
 --[[
     // @Param: FOLLP_XT_D
     // @DisplayName: Plane Follow crosstrack PID controller D term
     // @Description: D term for the crosstrack/heading PID controller
-    // @Range: 0 1
+    // @Range: 0 2
 --]]
-FOLLP_XT_D = bind_add_param("XT_D", 22, 0.5)
+FOLLP_XT_D = bind_add_param("XT_D", 22, 1.5)
 
 --[[
     // @Param: FOLLP_XT_MAX
@@ -274,6 +293,15 @@ FOLLP_XT_I_MAX = bind_add_param("XT_I_MAX", 24, 100)
 --]]
 FOLLP_REFRESH = bind_add_param("REFRESH", 25, 0.05)
 
+--[[
+    // @Param: FOLLP_HDG_FF
+    // @DisplayName: Plane Follow turn heading feed-forward
+    // @Description: scales how far ahead of the target's heading the commanded heading is placed while the target is banked. 1 is the heading error GUIDED_P needs to hold the target's bank, 0 disables
+    // @Range: 0 2
+--]]
+FOLLP_HDG_FF = bind_add_param("HDG_FF", 26, 1.0)
+GUIDED_P = Parameter('GUIDED_P')
+
 local refresh_rate = FOLLP_REFRESH:get()
 LOST_TARGET_TIMEOUT = FOLLP_TIMEOUT:get() / refresh_rate
 OVERSHOOT_ANGLE = FOLLP_OVRSHT_DEG:get()
@@ -281,9 +309,6 @@ TURNING_ANGLE = FOLLP_TURN_DEG:get()
 DISTANCE_LOOKAHEAD_SECONDS = FOLLP_LKAHD:get()
 
 local lost_target_countdown = LOST_TARGET_TIMEOUT
-
-local fail_mode = FOLLP_FAIL_MODE:get()
-local exit_mode = FOLLP_EXIT_MODE:get()
 
 local use_wide_turns = FOLLP_WIDE_TURNS:get()
 
@@ -369,12 +394,12 @@ function crosstrackpid.new(kp, ki, kd, max_correction, integral_limit)
 end
 
 -- reset integrator to an initial value
-function crosstrackpid.reset(self)
+function crosstrackpid.reset(self, initial_error)
    if self == nil then
       self = setmetatable({}, { __index = crosstrackpid })
    end
    self.integral = 0
-   self.last_error = 0
+   self.last_error = initial_error or 0
 end
 
 function crosstrackpid:compute(desired_track_heading, cross_track_error, dt)
@@ -538,23 +563,70 @@ end) ()
 -------------------------------------------------------------------------------
 --- FOLLOW mode managmenet
 -------------------------------------------------------------------------------
+--[[
+   change_mode() - switch from GUIDED to the mode in a parameter, and report it if that fails:
+      set_mode() returns false for a mode the vehicle refuses, and raises an error for a
+      value that is not a whole number from 0 to 255, such as 11.5
+--]]
+local function change_mode(mode_param, name)
+   local mode = mode_param:get()
+   local valid, changed = pcall(vehicle.set_mode, vehicle, mode)
+   if not (valid and changed) then
+      gcs:send_text(MAV_SEVERITY.ERROR, SCRIPT_NAME_SHORT .. string.format(": %s %g failed, still GUIDED", name, mode))
+   end
+end
+
 local follow_mode = {
    enabled = false,
+   guided_reason = -1, -- the mode reason of the GUIDED that follow holds, -1 if it holds none
 }
 (function ()
    local reported_target = true
    local lost_target_now_ms = now_ms
+
+   --[[
+      holds_guided() - return true while the vehicle is in the GUIDED that follow was switched on in
+   --]]
+   local function holds_guided()
+      return vehicle:get_mode() == FLIGHT_MODE.GUIDED and
+             vehicle:get_control_mode_reason() == follow_mode.guided_reason
+   end
+
+   --[[
+      in_fence_recovery() - return true if a fence breach has the vehicle in GUIDED. A breach
+         while already in GUIDED leaves the mode reason as it was (#35444), so look for a
+         breached fence with a GUIDED action (FENCE_ACTION 6 or 7) as well
+   --]]
+   local function in_fence_recovery()
+      if vehicle:get_mode() ~= FLIGHT_MODE.GUIDED then
+         return false
+      end
+      if vehicle:get_control_mode_reason() == MODE_REASON.FENCE_BREACHED then
+         return true
+      end
+      -- a fence that FENCE_ENABLE 0 switched off keeps its breach: look at the enabled ones only
+      if fence == nil or (fence:get_breaches() & fence:get_enabled_fences()) == 0 then
+         return false
+      end
+      local fence_action = param:get('FENCE_ACTION')
+      return fence_action == 6 or fence_action == 7
+   end
+
    --[[
       follow_active() - return true if we are in a state where follow can apply
    --]]
    function follow_mode.active()
-      local mode = vehicle:get_mode()
-
       if not follow_mode.enabled then
          return false
       end
 
-      if mode ~= FLIGHT_MODE.GUIDED then
+      -- once the vehicle has left follow's GUIDED, a later GUIDED belongs to whatever
+      -- selected it: following resumes only when follow is switched on again
+      if not holds_guided() then
+         if follow_mode.guided_reason ~= -1 then
+            follow_mode.guided_reason = -1
+            gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. ": paused, switch off and on to resume")
+         end
          reported_target = false
          return reported_target
       end
@@ -564,43 +636,65 @@ local follow_mode = {
       else
          if reported_target then -- i.e. if we previously reported a target but lost it
             if (now_ms - lost_target_now_ms) > 5000 then
-               gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. ": lost prior target: " .. follow:get_target_sysid())
+               gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. ": lost prior SYSID: " .. tostring(follow:get_target_sysid()))
                lost_target_now_ms = now_ms
             end
          end
          reported_target = false
-         gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. ": no target: " .. follow:get_target_sysid())
+         gcs:send_text(MAV_SEVERITY.WARNING, SCRIPT_NAME_SHORT .. ": no target SYSID: " .. tostring(follow:get_target_sysid()))
       end
-
       return reported_target
    end
    function follow_mode.enable()
-      if follow_mode.enabled then
+      if follow_mode.enabled and holds_guided() then
          return
       end
       if not arming:is_armed() then
          gcs:send_text(MAV_SEVERITY.ERROR, SCRIPT_NAME_SHORT .. ": must be armed")
          return
       end
+      if in_fence_recovery() then
+         -- nothing would stop follow from leading the vehicle out of the fence again
+         gcs:send_text(MAV_SEVERITY.ERROR, SCRIPT_NAME_SHORT .. ": not enabled, in fence recovery")
+         return
+      end
       -- Follow enabled - switch to guided mode but only if armed 
-      vehicle:set_mode(FLIGHT_MODE.GUIDED)
+      if not vehicle:set_mode(FLIGHT_MODE.GUIDED) then
+         gcs:send_text(MAV_SEVERITY.ERROR, SCRIPT_NAME_SHORT .. ": not enabled, GUIDED refused")
+         return
+      end
+      -- SCRIPTING, or the reason it already had if the vehicle was in GUIDED
+      local reason = vehicle:get_control_mode_reason()
+      if reason == MODE_REASON.FENCE_BREACHED then
+         -- a fence breach changed the mode to GUIDED after the check above
+         gcs:send_text(MAV_SEVERITY.ERROR, SCRIPT_NAME_SHORT .. ": not enabled, in fence recovery")
+         return
+      end
+      follow_mode.guided_reason = reason
       follow_mode.enabled = true
       lost_target_countdown = LOST_TARGET_TIMEOUT
       pid_controller_distance.reset()
       pid_controller_velocity.reset()
-      xt_pid.reset()
+      xt_pid:reset()
+      xt_pid_active = false
+      hdg_ff = 0.0
+      hdg_ff_roll = 0.0
       gcs:send_text(MAV_SEVERITY.INFO, SCRIPT_NAME_SHORT .. ": enabled")
    end
    function follow_mode.disable()
       if not follow_mode.enabled then
          return
       end
-      -- Follow switched to disabled - return to EXIT mode - but not if disarmed
-      if not arming:is_armed() then
-         vehicle:set_mode(exit_mode)
-      end
+      -- Follow switched to disabled - return to EXIT mode - but not if disarmed,
+      -- and only if follow still has the vehicle: the GUIDED it was switched on in
+      local return_to_exit_mode = arming:is_armed() and holds_guided()
+      -- disabled first, so that follow is off whatever becomes of the mode change
       follow_mode.enabled = false
+      follow_mode.guided_reason = -1
       gcs:send_text(MAV_SEVERITY.INFO, SCRIPT_NAME_SHORT .. ": disabled")
+      if return_to_exit_mode then
+         change_mode(FOLLP_EXIT_MODE, "FOLLP_EXIT_MODE")
+      end
    end
 
    --[[
@@ -720,7 +814,7 @@ end
 function Update()
    now_ms = millis()
    ahrs_eas2tas = ahrs:get_EAS2TAS()
-   windspeed_vector = ahrs:wind_estimate()
+   windspeed_vector = ahrs:get_wind() or Vector3f()
 
    simulate_failure.check()
    follow_mode.check()
@@ -736,9 +830,19 @@ function Update()
    LOST_TARGET_TIMEOUT = FOLLP_TIMEOUT:get() / refresh_rate
    OVERSHOOT_ANGLE = FOLLP_OVRSHT_DEG:get()
    TURNING_ANGLE = FOLLP_TURN_DEG:get()
+   hdg_ff_gain = constrain(FOLLP_HDG_FF:get(), 0, 2)
    foll_ofs_y = FOLL_OFS_Y:get()
    foll_alt_type = FOLL_ALT_TYPE:get()
    use_wide_turns = FOLLP_WIDE_TURNS:get()
+   -- refresh the crosstrack gains every 5 seconds, it is not urgent that we know about changes
+   if (now_ms - now_xt_params_ms) > 5000 then
+      xt_pid.kp = FOLLP_XT_P:get()
+      xt_pid.ki = FOLLP_XT_I:get()
+      xt_pid.kd = FOLLP_XT_D:get()
+      xt_pid.max_correction = FOLLP_XT_MAX:get()
+      xt_pid.integral_limit = FOLLP_XT_I_MAX:get()
+      now_xt_params_ms = now_ms
+   end
 
    --[[
       get the current navigation target. 
@@ -755,7 +859,7 @@ function Update()
    end
    local current_altitude = current_location:alt() * 0.01
 
-   local vehicle_airspeed = ahrs:airspeed_estimate()
+   local vehicle_airspeed = ahrs:airspeed_EAS()
    local current_target = vehicle:get_target_location()
 
    target_location, target_velocity = follow:get_target_location_and_velocity()
@@ -770,7 +874,8 @@ function Update()
       lost_target_countdown = lost_target_countdown - 1
       if lost_target_countdown <= 0 then
          follow_mode.enabled = false
-         vehicle:set_mode(fail_mode)
+         follow_mode.guided_reason = -1
+         change_mode(FOLLP_FAIL_MODE, "FOLLP_FAIL_MODE")
          gcs:send_text(MAV_SEVERITY.ERROR, SCRIPT_NAME_SHORT .. string.format(": follow: %.0f FAILED", foll_sysid))
          return
       end
@@ -790,6 +895,8 @@ function Update()
 
    -- calculate the target_distance from target distance offset so we don't need to call get_target_dist_and_vel_NED
    local new_target_distance = current_location:get_distance_NED(target_location_offset)
+   -- a distant target's heading and roll say nothing about where to fly: head for its position instead
+   local target_is_far = new_target_distance:xy():length() > long_distance
    local along_track_distance, cross_track_distance = calculate_track_distance(current_location, target_location_offset)
 
    -- target_velocity from MAVLink (via AP_Follow) is groundspeed, need to convert to airspeed, 
@@ -831,40 +938,72 @@ function Update()
    --]]
    local turning = (math.abs(projected_distance) < long_distance and math.abs(target_angle) > TURNING_ANGLE)
    local turn_starting = false
-   local target_attitude = mavlink_attitude_receiver.get_attitude(foll_sysid)
+   -- attitude messages arrive less often than this script runs, so keep the last one
+   local fresh_attitude = mavlink_attitude_receiver.get_attitude(foll_sysid)
+   if fresh_attitude ~= nil then
+      last_target_attitude = fresh_attitude
+   end
+   local target_attitude = last_target_attitude
    local pre_roll_target_heading = target_heading
    local turning_airspeed_ratio = 1.0
    tight_turn = false
-   if target_attitude ~= nil and target_airspeed ~= nil and target_airspeed > airspeed_min then
-      if ((now_ms - target_attitude.timestamp_ms) < LOST_TARGET_TIMEOUT) and
-         math.abs(target_attitude.roll) > 0.1 or math.abs(target_attitude.rollspeed) > 1 then
-         -- the roll and rollspeed are delayed values from the target plane, try to extrapolate them to at least "now" + 1 second
-         local rollspeed_impact = target_attitude.rollspeed * (target_attitude.delay_ms + 1000)
-         local target_turn_radius = vehicle_airspeed * vehicle_airspeed / (9.80665 * math.tan(target_attitude.roll + rollspeed_impact))
+   if not target_is_far and target_attitude ~= nil and target_airspeed ~= nil and target_airspeed > airspeed_min then
+      local attitude_age_ms = now_ms:tofloat() - target_attitude.timestamp_ms
+      if attitude_age_ms < ATTITUDE_MAX_AGE_MS and
+         (math.abs(target_attitude.roll) > 0.1 or math.abs(target_attitude.rollspeed) > 1) then
+         -- the roll is a delayed value from the target plane, extrapolate it to "now" + ATTITUDE_LOOKAHEAD_S
+         local roll = target_attitude.roll + target_attitude.rollspeed * (attitude_age_ms * 0.001 + ATTITUDE_LOOKAHEAD_S)
+         roll = constrain(roll, -ATTITUDE_MAX_ROLL, ATTITUDE_MAX_ROLL)
+         -- don't extrapolate through zero, a roll that is levelling out is not a turn in the other direction
+         if roll * target_attitude.roll > 0 and math.abs(roll) > ATTITUDE_MIN_ROLL then
+            local target_turn_radius = target_airspeed * target_airspeed / (9.80665 * math.tan(math.abs(roll)))
 
-         turning = true
+            turning = true
 
-         -- if the roll direction is the same as the y offset, then we are turning on the "inside" (a tight turn) 
-         if (target_attitude.roll < 0 and foll_ofs_y < 0) or
-            (target_attitude.roll > 0 and foll_ofs_y > 0) then
-            tight_turn = true
-         end
+            -- if the roll direction is the same as the y offset, then we are turning on the "inside" (a tight turn)
+            if (roll < 0 and foll_ofs_y < 0) or
+               (roll > 0 and foll_ofs_y > 0) then
+               tight_turn = true
+            end
 
-         -- calculate the path/distance around the turn for the lead and follow vehicle so we can slow down or speed up
-         -- depending on which is flying the shorter path
-         local turn_radius = target_turn_radius + foll_ofs_y
-         if tight_turn then
-            turn_radius = target_turn_radius - foll_ofs_y
-         end
-         -- theta = l/r - i.e. the angle of the arc is the length of the arc divided by the radius
-         local theta = target_airspeed / target_turn_radius
-         -- now calculate what my airspeed would need to be to match the target, given I'm flying an arc with a different radius
-         local my_airspeed = theta * turn_radius
-         if my_airspeed > 0 and my_airspeed > airspeed_min and target_airspeed > 0 then 
-            turning_airspeed_ratio = constrain(my_airspeed / target_airspeed, 0.0, 2.0)
+            -- calculate the path/distance around the turn for the lead and follow vehicle so we can slow down or speed up
+            -- depending on which is flying the shorter path
+            local turn_radius = target_turn_radius + math.abs(foll_ofs_y)
+            if tight_turn then
+               turn_radius = target_turn_radius - math.abs(foll_ofs_y)
+            end
+            -- theta = l/r - i.e. the angle of the arc is the length of the arc divided by the radius
+            local theta = target_airspeed / target_turn_radius
+            -- now calculate what my airspeed would need to be to match the target, given I'm flying an arc with a different radius
+            local my_airspeed = theta * turn_radius
+            if my_airspeed > 0 and my_airspeed > airspeed_min and target_airspeed > 0 then
+               turning_airspeed_ratio = constrain(my_airspeed / target_airspeed, 0.0, 2.0)
+            end
          end
       end
    end
+
+   -- The guided heading controller is proportional (GUIDED_P centidegrees of roll per radian of heading error), so holding
+   -- the target's bank needs a heading error. Provide it up front from the target's filtered roll, with its rate of
+   -- change limited, so that wobbles in the target's roll are not passed on to the commanded heading.
+   local ff_roll = 0.0
+   if not target_is_far and target_attitude ~= nil and (now_ms:tofloat() - target_attitude.timestamp_ms) < ATTITUDE_MAX_AGE_MS then
+      ff_roll = target_attitude.roll
+   end
+   -- Update() returns early while follow is not active or the target is lost, so after a gap the old offset is stale
+   if (now_ms - now_heading_ms):tofloat() > 1000 then
+      hdg_ff_roll = 0.0
+      hdg_ff = 0.0
+   end
+   hdg_ff_roll = hdg_ff_roll + (ff_roll - hdg_ff_roll) * refresh_rate / (HDG_FF_FILTER_S + refresh_rate)
+   local guided_p = GUIDED_P:get()
+   local hdg_ff_target = 0.0
+   if guided_p ~= nil and guided_p > 0 then
+      local roll_deg = constrain(math.deg(hdg_ff_roll), -HDG_FF_MAX_ROLL_DEG, HDG_FF_MAX_ROLL_DEG)
+      hdg_ff_target = hdg_ff_gain * roll_deg / (guided_p * 0.01 * math.pi / 180.0)
+      hdg_ff_target = constrain(hdg_ff_target, -HDG_FF_MAX_DEG, HDG_FF_MAX_DEG)
+   end
+   hdg_ff = hdg_ff + constrain(hdg_ff_target - hdg_ff, -HDG_FF_SLEW_DEG_S * refresh_rate, HDG_FF_SLEW_DEG_S * refresh_rate)
 
    -- don't count it as close if the heading is diverging (i.e. the target plane has overshot the target so extremely that it's pointing in the wrong direction)
    local too_close = (projected_distance > 0) and (math.abs(projected_distance) < close_distance) and (offset_angle < OVERSHOOT_ANGLE)
@@ -908,10 +1047,11 @@ function Update()
    local desired_heading = target_heading
 
    -- target_heading - vehicle_heading catches the circumstance where the target vehicle is heading in completely the opposite direction
-   if (math.abs(along_track_distance) < airspeed_max * 0.75 or (math.abs(cross_track_distance) < airspeed_max * 0.25)) or
+   if not target_is_far and
+         ((math.abs(along_track_distance) < airspeed_max * 0.75 or (math.abs(cross_track_distance) < airspeed_max * 0.25)) or
          ((turning and ((tight_turn and turn_starting) or use_wide_turns or foll_ofs_y == 0)) or -- turning 
          ((close or overshot) and not too_wide) -- we are very close to the target
-         ) then
+         )) then
       -- set the desired heading to the targt heading
       mechanism = 2 -- heading - for logging
    elseif target_location_offset ~= nil then
@@ -920,8 +1060,20 @@ function Update()
       mechanism = 1  -- position/location - for logging
    end
 
-   -- The desired heading needs a PID controller, especially when it gets close.
-   desired_heading = xt_pid:compute(desired_heading, cross_track_distance, (now_ms - now_heading_ms):tofloat() * 0.001)
+   -- The desired heading needs a PID controller for crosstrack, but only when it gets close.
+   local xt_dt = (now_ms - now_heading_ms):tofloat() * 0.001
+   now_heading_ms = now_ms
+   if not target_is_far and (close or too_close_follow_up > 0) then
+      if not xt_pid_active or xt_dt <= 0 or xt_dt > 1.0 then
+         -- first sample after being inactive: discard stale state
+         xt_pid:reset(cross_track_distance)
+         xt_dt = refresh_rate
+      end
+      xt_pid_active = true
+      desired_heading = xt_pid:compute(desired_heading, cross_track_distance, xt_dt)
+   else
+      xt_pid_active = false
+   end
 
    -- dv = interim delta velocity based on the pid controller using projected_distance per loop as the error (we want distance == 0)
    local dv_error = along_track_distance * refresh_rate * 2.0
@@ -941,6 +1093,11 @@ function Update()
       airspeed_new = pid_controller_velocity.update(vehicle_airspeed, dv)
    end
 
+   -- only when matching the target's heading, not when steering towards its position
+   if mechanism == 2 then
+      desired_heading = (desired_heading + hdg_ff) % 360
+   end
+
    -- Finally after all the calculations - send the target heading, altitude and airspeed to AP
    set_vehicle_heading({heading = desired_heading})
    set_vehicle_target_altitude({alt = target_altitude, frame = foll_alt_type}) -- pass altitude in meters (location has it in cm)
@@ -953,7 +1110,7 @@ function Update()
    if too_close then
          log_too_close = 1
    end
-   if too_close_follow_up then 
+   if too_close_follow_up > 0 then
       log_too_close_follow_up = 1
    end
    if overshot then

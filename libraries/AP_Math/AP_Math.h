@@ -109,6 +109,22 @@ float safe_asin(const T v);
 template <typename T>
 float safe_sqrt(const T v);
 
+// use ArduPilot's own sincosf_fast(), in place of sinf() and cosf()
+#ifndef AP_MATH_SINCOSF_FAST_ENABLED
+#define AP_MATH_SINCOSF_FAST_ENABLED 0
+#endif
+
+// sine and cosine of an angle in radians, with sincosf()'s arguments; fast from -pi to pi when enabled
+#if AP_MATH_SINCOSF_FAST_ENABLED
+void sincosf_fast(float angle_rad, float *sin_out, float *cos_out);
+#else
+static inline void sincosf_fast(float angle_rad, float *sin_out, float *cos_out)
+{
+    *sin_out = sinf(angle_rad);
+    *cos_out = cosf(angle_rad);
+}
+#endif
+
 // matrix multiplication of two NxN matrices
 template <typename T>
 void mat_mul(const T *A, const T *B, T *C, uint16_t n);
@@ -155,14 +171,16 @@ double wrap_360_cd(const double angle);
 
 
 /*
-  wrap an angle in radians to -PI ~ PI (equivalent to +- 180 degrees)
+  wrap an angle in radians to 0..2PI
  */
-ftype wrap_PI(const ftype radian);
+float wrap_2PI(const float radian);
+double wrap_2PI(const double radian);
 
 /*
- * wrap an angle in radians to 0..2PI
+  wrap an angle in radians to -PI ~ PI (equivalent to +- 180 degrees)
  */
-ftype wrap_2PI(const ftype radian);
+template <typename T>
+T wrap_PI(const T radian);
 
 /*
  * Constrain a value to be within the range: low and high
@@ -175,6 +193,16 @@ T constrain_value_line(const T amt, const T low, const T high, uint32_t line);
 
 #define constrain_float(amt, low, high) constrain_value_line(float(amt), float(low), float(high), uint32_t(__AP_LINE__))
 #define constrain_ftype(amt, low, high) constrain_value_line(ftype(amt), ftype(low), ftype(high), uint32_t(__AP_LINE__))
+
+inline int8_t constrain_int8(const int8_t amt, const int8_t low, const int8_t high)
+{
+    return constrain_value(amt, low, high);
+}
+
+inline uint8_t constrain_uint8(const uint8_t amt, const uint8_t low, const uint8_t high)
+{
+    return constrain_value(amt, low, high);
+}
 
 inline int16_t constrain_int16(const int16_t amt, const int16_t low, const int16_t high)
 {
@@ -276,6 +304,13 @@ ftype norm(const T first, const U second, const Params... parameters)
     return sqrtF(sq(first, second, parameters...));
 }
 
+inline float norm(const float first, const float second) {
+    return sqrtf(sq(first) + sq(second));
+}
+inline float norm(const float first, const float second, const float third) {
+    return sqrtf(sq(first) + sq(second) + sq(third));
+}
+
 #undef MIN
 template<typename A, typename B>
 static inline auto MIN(const A &one, const B &two) -> decltype(one < two ? one : two)
@@ -290,6 +325,11 @@ static inline auto MAX(const A &one, const B &two) -> decltype(one > two ? one :
     return one > two ? one : two;
 }
 
+/*
+  time and frequency conversions on uint32_t
+  - the *_to_hz and hz_to_* helpers divide by their argument: it must not be 0
+  - usec_to_nsec() wraps for usec >= 4294968 (about 4.29 seconds)
+ */
 inline constexpr uint32_t hz_to_nsec(uint32_t freq)
 {
     return AP_NSEC_PER_SEC / freq;
@@ -391,7 +431,7 @@ uint16_t float2fixed(const float input, const uint8_t fractional_bits = 8);
  */
 float fixedwing_turn_rate(float bank_angle_deg, float airspeed);
 
-// convert degrees farenheight to Kelvin
+// convert degrees fahrenheit to Kelvin
 float degF_to_Kelvin(float temp_f);
 
 /*

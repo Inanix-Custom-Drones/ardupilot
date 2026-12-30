@@ -14,7 +14,10 @@ Amilcar do Carmo Lucas, IAV GmbH
 
 import argparse
 import re
-from typing import Dict, Tuple
+
+from typing import Dict
+from typing import Tuple
+
 from pymavlink import mavutil
 
 NO_DEFAULT_VALUES_MESSAGE = "The .bin file contained no parameter default values. Update to a newer ArduPilot firmware version"
@@ -53,7 +56,7 @@ def parse_arguments(args=None):
                         help='Component ID for qgcs output format. Defaults to 1.',
                         )
     parser.add_argument('bin_file', help='The ArduPilot .bin log file to read')
-    args, _ = parser.parse_known_args(args)
+    args = parser.parse_args(args)
 
     if args.sort == '':
         args.sort = args.format

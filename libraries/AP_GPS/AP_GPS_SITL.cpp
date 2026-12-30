@@ -70,7 +70,7 @@ bool AP_GPS_SITL::read(void)
 
     double latitude =sitl->state.latitude;
     double longitude = sitl->state.longitude;
-    float altitude = sitl->state.altitude;
+    const auto altitude = sitl->state.altitude;
     const double speedN = sitl->state.speedN;
     const double speedE = sitl->state.speedE;
     const double speedD = sitl->state.speedD;
@@ -83,7 +83,7 @@ bool AP_GPS_SITL::read(void)
 
     state.time_week = time_week;
     state.time_week_ms = time_week_ms;
-    state.status = AP_GPS::GPS_OK_FIX_3D;
+    state.status = AP_GPS_FixType::FIX_3D;
     state.num_sats = 15;
 
     state.location = Location{

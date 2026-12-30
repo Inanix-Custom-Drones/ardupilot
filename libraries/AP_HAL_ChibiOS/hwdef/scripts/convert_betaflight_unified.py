@@ -442,8 +442,7 @@ BARO %s I2C:%s:0x76
     f.write('''
 # no built-in compass, but probe the i2c bus for all possible
 # external compass types
-define ALLOW_ARM_NO_COMPASS
-define HAL_PROBE_EXTERNAL_I2C_COMPASSES
+define AP_COMPASS_PROBING_ENABLED 1
 define HAL_I2C_INTERNAL_MASK 0
 define HAL_COMPASS_AUTO_ROT_DEFAULT 2
 define HAL_DEFAULT_INS_FAST_SAMPLE 3
@@ -520,9 +519,6 @@ PA12 OTG_FS_DP OTG1
 
 PA13 JTMS-SWDIO SWD
 PA14 JTCK-SWCLK SWD
-
-# default to all pins low to avoid ESD issues
-DEFAULTGPIO OUTPUT LOW PULLDOWN
 
 ''' % (board_name, mcuclass, mcu, board_id, flash_size, reserve_start))
 

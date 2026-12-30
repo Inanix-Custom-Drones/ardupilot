@@ -22,6 +22,7 @@
 #include <AP_AHRS/AP_AHRS.h>
 #include <GCS_MAVLink/GCS.h>
 #include <AP_Scheduler/AP_Scheduler.h>
+#include <AP_InertialSensor/AP_InertialSensor.h>
 
 extern const AP_HAL::HAL& hal;
 
@@ -160,14 +161,14 @@ const AP_Param::GroupInfo AP_YawController::var_info[] = {
 
     // @Param: _RATE_NTF
     // @DisplayName: Yaw Target notch filter index
-    // @Description: Yaw Target notch filter index
-    // @Range: 1 8
+    // @Description: Yaw Target notch filter index, zero disables
+    // @Range: 0 8
     // @User: Advanced
 
     // @Param: _RATE_NEF
     // @DisplayName: Yaw Error notch filter index
-    // @Description: Yaw Error notch filter index
-    // @Range: 1 8
+    // @Description: Yaw Error notch filter index, zero disables
+    // @Range: 0 8
     // @User: Advanced
 
     AP_SUBGROUPINFO(rate_pid, "_RATE_", 9, AP_YawController, AC_PID),
@@ -212,7 +213,7 @@ int32_t AP_YawController::get_servo_out(float scaler, bool disable_integrator)
         bank_angle = constrain_float(bank_angle,-1.3962634f,1.3962634f);
     }
     const AP_AHRS &_ahrs = AP::ahrs();
-    if (!_ahrs.airspeed_estimate(aspeed)) {
+    if (!_ahrs.airspeed_EAS(aspeed)) {
         // If no airspeed available use average of min and max
         aspeed = 0.5f*(float(aspd_min) + float(aparm.airspeed_max));
     }
@@ -306,7 +307,7 @@ float AP_YawController::get_rate_out(float desired_rate, float scaler, bool disa
     float aspeed;
     float old_I = rate_pid.get_i();
 
-    if (!_ahrs.airspeed_estimate(aspeed)) {
+    if (!_ahrs.airspeed_EAS(aspeed)) {
         aspeed = 0;
     }
     bool underspeed = aspeed <= float(aparm.airspeed_min);

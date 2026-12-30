@@ -22,7 +22,7 @@
 
 #include <AP_Common/AP_Common.h>
 #include <AP_HAL/AP_HAL.h>
-#include <AP_HAL/I2CDevice.h>
+#include <AP_HAL/Device.h>
 #include <AP_Math/AP_Math.h>
 
 #include "AP_Compass.h"
@@ -46,16 +46,14 @@
 class AP_Compass_QMC5883L : public AP_Compass_Backend
 {
 public:
-    static AP_Compass_Backend *probe(AP_HAL::OwnPtr<AP_HAL::I2CDevice> dev,
+    static AP_Compass_Backend *probe(AP_HAL::Device &dev,
 									 bool force_external,
                                      enum Rotation rotation);
-
-    void read() override;
 
     static constexpr const char *name = "QMC5883L";
 
 private:
-    AP_Compass_QMC5883L(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+    AP_Compass_QMC5883L(AP_HAL::Device &dev,
                         bool force_external,
                         enum Rotation rotation);
 
@@ -64,7 +62,7 @@ private:
     void timer();
     bool init();
 
-    AP_HAL::OwnPtr<AP_HAL::Device> _dev;
+    AP_HAL::Device *_dev;
 
     enum Rotation _rotation;
     bool _force_external;

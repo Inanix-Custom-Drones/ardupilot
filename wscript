@@ -113,15 +113,17 @@ def add_build_options(g):
                      help=disable_description)
 
         # also add entirely-lower-case equivalents with underscores
-        # replaced with dashes::
+        # replaced with dashes, unless the option is already defined
+        # explicitly: the parser resolves conflicts by replacing the
+        # existing option, which would hide its help text:
         lower_enable_option = enable_option.lower().replace("_", "-")
-        if lower_enable_option != enable_option:
+        if lower_enable_option != enable_option and not g.has_option(lower_enable_option):
             g.add_option(lower_enable_option,
                          action='store_true',
                          default=False,
                          help=optparse.SUPPRESS_HELP)
         lower_disable_option = disable_option.lower().replace("_", "-")
-        if lower_disable_option != disable_option:
+        if lower_disable_option != disable_option and not g.has_option(lower_disable_option):
             g.add_option(lower_disable_option,
                          action='store_true',
                          default=False,
@@ -193,11 +195,6 @@ def options(opt):
         action='store',
         default=None,
         help='Override default toolchain used for the board. Use "native" for using the host toolchain.')
-
-    g.add_option('--disable-gccdeps',
-        action='store_true',
-        default=False,
-        help='Disable the use of GCC dependencies output method and use waf default method.')
 
     g.add_option('--enable-asserts',
         action='store_true',
@@ -296,10 +293,6 @@ submodules at specific revisions.
                  default=False,
                  help="Enables firmware ID checking on boot")
 
-    g.add_option('--enable-custom-controller', action='store_true',
-                 default=False,
-                 help="Enables custom controller")
-
     g.add_option('--enable-gps-logging', action='store_true',
                  default=False,
                  help="Enables GPS logging")
@@ -387,6 +380,10 @@ configuration in order to save typing.
                  default=False,
                  help="Enable SITL RGBLed")
 
+    g.add_option('--lua-coverage', action='store_true',
+                 default=False,
+                 help="Enable line-coverage instrumentation of Lua scripts (SITL only)")
+
     g.add_option('--force-32bit', action='store_true',
                  default=False,
                  help="Force 32bit build")
@@ -423,7 +420,7 @@ configuration in order to save typing.
     g.add_option('--consistent-builds',
         action='store_true',
         default=False,
-        help='force consistent build outputs for things like __LINE__')
+        help='force consistent build outputs for things like __LINE__ and build hashes')
 
     g.add_option('--extra-hwdef',
 	    action='store',
@@ -516,6 +513,7 @@ def configure(cfg):
     cfg.env.ENABLE_MALLOC_GUARD = cfg.options.enable_malloc_guard
     cfg.env.ENABLE_STATS = cfg.options.enable_stats
     cfg.env.SAVE_TEMPS = cfg.options.save_temps
+    cfg.env.CONSISTENT_BUILDS = cfg.options.consistent_builds
 
     extra_hwdef = cfg.options.extra_hwdef
     if extra_hwdef is not None and not os.path.exists(extra_hwdef):
@@ -543,15 +541,20 @@ def configure(cfg):
         # also in env for hrt.c
         cfg.env.AP_BOARD_START_TIME = cfg.options.board_start_time
 
-    # require python 3.8.x or later
-    # also update `MIN_VER` in `./waf`
+    # default Python of the oldest Standard Support Debian + Ubuntu LTS.
+    # Debian releases: https://www.debian.org/releases
+    # Ubuntu releases: https://releases.ubuntu.com
+    # also update `MIN_VER` in `./waf` and `target-version` in `pyproject.toml`
     cfg.load('python')
-    cfg.check_python_version(minver=(3,8,0))
+    cfg.check_python_version(minver=(3, 10, 0))
 
     cfg.load('ap_library')
 
     cfg.msg('Setting board to', cfg.options.board)
     cfg.get_board().configure(cfg)
+
+    if cfg.env.BOARD_CLASS in ('ChibiOS', 'SITL'):
+        cfg.load('picolibc')
 
     cfg.load('waf_unit_test')
     cfg.load('mavgen')
@@ -632,8 +635,15 @@ def configure(cfg):
         else:
             cfg.end_msg('disabled', color='YELLOW')
 
+    cfg.get_board().configure_coverage(cfg)
     cfg.start_msg('Coverage build')
     if cfg.env.COVERAGE:
+        cfg.end_msg('enabled')
+    else:
+        cfg.end_msg('disabled', color='YELLOW')
+
+    cfg.start_msg('Consistent build')
+    if cfg.env.CONSISTENT_BUILDS:
         cfg.end_msg('enabled')
     else:
         cfg.end_msg('disabled', color='YELLOW')
@@ -674,7 +684,6 @@ def configure(cfg):
     # add in generated flags
     cfg.env.CXXFLAGS += ['-include', 'ap_config.h']
 
-    cfg.remove_target_list()
     _collect_autoconfig_files(cfg)
     if is_ci:
         print("::endgroup::")
@@ -699,6 +708,20 @@ def collect_dirs_to_recurse(bld, globs, **kw):
 
 def list_boards(ctx):
     print(*boards.get_boards_names())
+
+
+class ScriptingDocsCtx(Build.BuildContext):
+    '''generate scripting docs'''
+    cmd = 'scripting_docs'
+    fun = 'scripting_docs'
+
+
+def scripting_docs(bld):
+    '''Generate Lua scripting docs by reusing the AP_Scripting build() tasks'''
+    bld.add_group('dynamic_sources')
+    bld.options.scripting_docs = True
+    bld.options.enable_scripting = True
+    bld.recurse('libraries/AP_Scripting', name='build')
 
 def list_ap_periph_boards(ctx):
     print(*boards.get_ap_periph_boards())
@@ -726,9 +749,9 @@ def generate_tasklist(ctx, do_print=True):
             elif 'iofirmware' in board:
                 task['targets'] = ['iofirmware', 'bootloader']
             else:
-                if boards.is_board_based(board, boards.sitl):
+                if boards.is_board_based(board, boards.SITLBoard):
                     task['targets'] = vehicles + ['replay']
-                elif boards.is_board_based(board, boards.linux):
+                elif boards.is_board_based(board, boards.LinuxBoard):
                     task['targets'] = vehicles
                 else:
                     task['targets'] = vehicles + ['bootloader']
@@ -816,6 +839,17 @@ def _build_dynamic_sources(bld):
     ])
 
 def _build_common_taskgens(bld):
+    # Compile the DroneCAN/libcanard generated sources once into a shared
+    # objects target that every stlib links via 'use' (see ap_stlib)
+    if (bld.get_board().with_can or bld.env.HAL_NUM_CAN_IFACES) and not bld.env.AP_PERIPH:
+        bld.objects(
+            name='dronecan_libs',
+            source=[],
+            features=['c', 'ap_dynamic_source'],
+            dynamic_source='modules/DroneCAN/libcanard/dsdlc_generated/src/**.c',
+            use=['dronecan', 'mavlink'],
+        )
+
     # NOTE: Static library with vehicle set to UNKNOWN, shared by all
     # the tools and examples. This is the first step until the
     # dependency on the vehicles is reduced. Later we may consider
@@ -972,6 +1006,11 @@ for name in (vehicles + ['bootloader','iofirmware','AP_Periph','replay']):
         program_group_list=name,
         doc='builds %s programs' % name,
     )
+
+ardupilotwaf.build_command('renode-physics',
+    targets='tool/renode-physics',
+    doc='builds the Renode physics sidecar (needs --board sitl)',
+)
 
 for program_group in ('all', 'bin', 'tool', 'examples', 'tests', 'benchmarks'):
     ardupilotwaf.build_command(program_group,

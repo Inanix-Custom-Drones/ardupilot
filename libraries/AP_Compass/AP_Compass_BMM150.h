@@ -22,7 +22,7 @@
 
 #include <AP_Common/AP_Common.h>
 #include <AP_HAL/AP_HAL.h>
-#include <AP_HAL/I2CDevice.h>
+#include <AP_HAL/Device.h>
 #include <AP_Math/AP_Math.h>
 
 #include "AP_Compass.h"
@@ -34,14 +34,12 @@
 class AP_Compass_BMM150 : public AP_Compass_Backend
 {
 public:
-    static AP_Compass_Backend *probe(AP_HAL::OwnPtr<AP_HAL::I2CDevice> dev, bool force_external, enum Rotation rotation);
-
-    void read() override;
+    static AP_Compass_Backend *probe(AP_HAL::Device &dev, bool force_external, enum Rotation rotation);
 
     static constexpr const char *name = "BMM150";
 
 private:
-    AP_Compass_BMM150(AP_HAL::OwnPtr<AP_HAL::Device> dev, bool force_external, enum Rotation rotation);
+    AP_Compass_BMM150(AP_HAL::Device &dev, bool force_external, enum Rotation rotation);
 
     /**
      * Device periodic callback to read data from the sensor.
@@ -52,7 +50,7 @@ private:
     int16_t _compensate_xy(int16_t xy, uint32_t rhall, int32_t txy1, int32_t txy2) const;
     int16_t _compensate_z(int16_t z, uint32_t rhall) const;
 
-    AP_HAL::OwnPtr<AP_HAL::Device> _dev;
+    AP_HAL::Device *_dev;
 
     struct {
         int8_t x1;

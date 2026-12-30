@@ -1,7 +1,7 @@
 ---@meta
 -- ArduPilot lua scripting documentation in EmmyLua Annotations
 -- This file should be auto generated and then manual edited
--- generate with --scripting-docs, eg  ./waf copter --scripting-docs
+-- generate with scripting-docs, eg  ./waf scripting-docs
 -- see: https://github.com/sumneko/lua-language-server/wiki/EmmyLua-Annotations
 -- luacheck: ignore 121 (Setting a read-only global variable)
 -- luacheck: ignore 122 (Setting a read-only field of a global variable)
@@ -1156,6 +1156,19 @@ function Location_ud:change_alt_frame(desired_frame) end
 ---| '3' # ABOVE_TERRAIN
 function Location_ud:set_alt_m(alt, frame) end
 
+-- get altitude (in metres) in the desired frame. Returns nil on failure, which can only
+-- happen if the original frame or desired frame is:
+-- - above-terrain and the terrain database can't supply terrain height amsl
+-- - above-home and home is not set
+-- - above-origin and origin is not set
+---@param frame integer -- altitude frame
+---| '0' # ABSOLUTE
+---| '1' # ABOVE_HOME
+---| '2' # ABOVE_ORIGIN
+---| '3' # ABOVE_TERRAIN
+---@return number|nil -- altitude in specified frame
+function Location_ud:get_alt_m(frame) end
+
 -- Given a Location this calculates the north and east distance between the two locations in meters.
 ---@param loc Location_ud -- location to compare with
 ---@return Vector2f_ud -- North east distance vector in meters
@@ -1303,7 +1316,7 @@ local AP_Scripting_SerialAccess_ud = {}
 function AP_Scripting_SerialAccess_ud:set_unbuffered_writes(on) end
 
 -- Start serial port with the given baud rate (no effect for device ports)
----@param baud_rate uint32_t_ud|integer|number
+---@param baud_rate? uint32_t_ud|integer|number|nil baud rate, parameter-derived value used if nil or omitted
 function AP_Scripting_SerialAccess_ud:begin(baud_rate) end
 
 -- Set UART parity (no effect for device ports)
@@ -1356,7 +1369,7 @@ local RC_Channel_ud = {}
 ---@return number
 function RC_Channel_ud:norm_input_ignore_trim() end
 
--- desc
+-- Override RC channel value.  Be wary using this override as it effectively disables RC failsafes
 ---@param PWM integer
 function RC_Channel_ud:set_override(PWM) end
 
@@ -1732,74 +1745,108 @@ function mavlink_video_stream_information_t_ud:encoding(value) end
 ---@param stream_info mavlink_video_stream_information_t_ud
 function camera:set_stream_information(instance, stream_info) end
 
--- desc
+-- Mount/gimbal control and driver interface
 mount = {}
 
--- desc
----@param instance integer
+-- methods to interact with ArduPilot's mount/gimbal frontend
+
+-- Returns the current mount mode
+---@param instance integer -- mount instance (0 or 1)
+---@return integer
+---| '0' # Retract
+---| '1' # Neutral
+---| '2' # MAVLink targeting
+---| '3' # RC targeting
+---| '4' # GPS point
+---| '5' # SysID target
+---| '6' # Home location
+function mount:get_mode(instance) end
+
+-- Set mount operating mode
+---@param instance integer -- mount instance (0 or 1)
+---@param mode integer
+---| '0' # Retract
+---| '1' # Neutral
+---| '2' # MAVLink targeting
+---| '3' # RC targeting
+---| '4' # GPS point
+---| '5' # SysID target
+---| '6' # Home location
+function mount:set_mode(instance, mode) end
+
+-- Set target angles for the gimbal. Roll and pitch are always earth-frame, yaw frame is selectable
+---@param instance integer -- mount instance (0 or 1)
 ---@param roll_deg number
 ---@param pitch_deg number
 ---@param yaw_deg number
-function mount:set_attitude_euler(instance, roll_deg, pitch_deg, yaw_deg) end
+---@param yaw_is_earth_frame boolean -- true for earth-frame yaw, false for body-frame
+function mount:set_angle_target(instance, roll_deg, pitch_deg, yaw_deg, yaw_is_earth_frame) end
 
--- desc
----@param instance integer
----@return Location_ud|nil
-function mount:get_location_target(instance) end
+-- Set target angular rates for the gimbal in degrees per second
+---@param instance integer -- mount instance (0 or 1)
+---@param roll_degs number
+---@param pitch_degs number
+---@param yaw_degs number
+---@param yaw_is_earth_frame boolean -- true for earth-frame yaw rate, false for body-frame
+function mount:set_rate_target(instance, roll_degs, pitch_degs, yaw_degs, yaw_is_earth_frame) end
 
--- desc
----@param instance integer
+-- Point the gimbal at a Location (Region of Interest)
+---@param instance integer -- mount instance (0 or 1)
+---@param target_loc Location_ud
+function mount:set_roi_target(instance, target_loc) end
+
+-- Returns the gimbal's current attitude as Euler angles in degrees. Yaw is in body-frame
+---@param instance integer -- mount instance (0 or 1)
+---@return number|nil -- roll_deg
+---@return number|nil -- pitch_deg
+---@return number|nil -- yaw_bf_deg
+function mount:get_attitude_euler(instance) end
+
+-- methods used to implement a gimbal driver in Lua (MNTn_TYPE = 9):
+
+-- Declare which target types the gimbal driver natively supports as a bitmask of MountTargetType
+-- bit values. The mount frontend uses this to decide what to pass through and what to convert.
+-- e.g., if your gimbal only supports setting the angle targets, then the frontend will convert
+-- location and rate commands to an angle for you.
+---@param instance integer -- mount instance (0 or 1)
+---@param types_mask integer -- bitmask of supported MountTargetType values, combine with bitwise OR
+---| '1' # angle (1 << 0)
+---| '2' # rate (1 << 1)
+---| '4' # retracted (1 << 2)
+---| '8' # neutral (1 << 3)
+---| '16' # location (1 << 4)
+function mount:set_natively_supported_mount_target_types(instance, types_mask) end
+
+-- Get the angle target that the frontend has requested, in degrees. Returns nil if angles are not the active target type
+---@param instance integer -- mount instance (0 or 1)
 ---@return number|nil   -- roll_deg
 ---@return number|nil   -- pitch_deg
 ---@return number|nil   -- yaw_deg
 ---@return boolean|nil  -- yaw_is_earth_frame
 function mount:get_angle_target(instance) end
 
--- desc
----@param instance integer
+-- Get the rate target that the frontend has requested, in degrees per second. Returns nil if rates are not the active target type
+---@param instance integer -- mount instance (0 or 1)
 ---@return number|nil   -- roll_degs
 ---@return number|nil   -- pitch_degs
 ---@return number|nil   -- yaw_degs
 ---@return boolean|nil  -- yaw_is_earth_frame
 function mount:get_rate_target(instance) end
 
--- desc
----@param instance integer
----@param target_loc Location_ud
-function mount:set_roi_target(instance, target_loc) end
+-- Get the location the mount should be pointing at, if any. Returns a target when the mount mode
+-- implies a location (GPS_POINT, HOME_LOCATION, SYSID_TARGET), nil otherwise.
+-- Unlike get_angle_target/get_rate_target this is not affected by natively supported types
+---@param instance integer -- mount instance (0 or 1)
+---@return Location_ud|nil
+function mount:get_location_target(instance) end
 
--- desc
----@param instance integer
----@param roll_degs number
----@param pitch_degs number
----@param yaw_degs number
----@param yaw_is_earth_frame boolean
-function mount:set_rate_target(instance, roll_degs, pitch_degs, yaw_degs, yaw_is_earth_frame) end
-
--- desc
----@param instance integer
+-- Report the gimbal's current attitude back to ArduPilot. Must be called regularly to indicate
+-- the mount is healthy; stop calling when the gimbal is unhealthy to signal the failure
+---@param instance integer -- mount instance (0 or 1)
 ---@param roll_deg number
 ---@param pitch_deg number
 ---@param yaw_deg number
----@param yaw_is_earth_frame boolean
-function mount:set_angle_target(instance, roll_deg, pitch_deg, yaw_deg, yaw_is_earth_frame) end
-
--- desc
----@param instance integer
----@param mode integer
-function mount:set_mode(instance, mode) end
-
--- desc
----@param instance integer
----@return integer
-function mount:get_mode(instance) end
-
--- desc
----@param instance integer
----@return number|nil -- roll_deg
----@return number|nil -- pitch_deg
----@return number|nil -- yaw_bf_deg
-function mount:get_attitude_euler(instance) end
+function mount:set_attitude_euler(instance, roll_deg, pitch_deg, yaw_deg) end
 
 -- desc
 motors = {}
@@ -1829,6 +1876,10 @@ function motors:get_forward() end
 -- get throttle motor output
 ---@return number
 function motors:get_throttle() end
+
+-- get thrust motor input
+---@return number
+function motors:get_throttle_in() end
 
 -- get throttle motor output
 ---@return integer
@@ -2183,7 +2234,6 @@ function quadplane:in_vtol_land_descent() end
 ---@return boolean
 function quadplane:abort_landing() end
 
-
 -- desc
 LED = {}
 
@@ -2368,6 +2418,10 @@ function ESCTelemetryData_ud:voltage(value) end
 -- set temperature
 ---@param value integer
 function ESCTelemetryData_ud:temperature_cdeg(value) end
+
+-- set power percentage
+---@param pct integer -- range of 0 to 255
+function ESCTelemetryData_ud:power_percentage(pct) end
 
 -- desc
 esc_telem = {}
@@ -2714,10 +2768,22 @@ function vehicle:set_target_angle_and_climbrate(roll_deg, pitch_deg, yaw_deg, cl
 ---@return boolean -- true if successful
 function vehicle:set_target_rate_and_throttle(roll_rate_dps, pitch_rate_dps, yaw_rate_dps, throttle) end
 
+-- Set vehicle's roll, pitch, and yaw angles and rates with throttle in guided mode
+---@param roll_deg number -- roll angle in degrees from -180 to 180
+---@param pitch_deg number -- pitch angle in degrees from -90 to 90
+---@param yaw_deg number -- yaw angle in degrees from -360 to 360
+---@param roll_rate_dps number -- roll rate in degrees per second
+---@param pitch_rate_dps number -- pitch rate in degrees per second
+---@param yaw_rate_dps number -- yaw rate in degrees per second
+---@param throttle number -- throttle demand 0.0 to 1.0
+---@return boolean -- true on success
+function vehicle:set_target_angle_and_rate_and_throttle(roll_deg, pitch_deg, yaw_deg, roll_rate_dps, pitch_rate_dps, yaw_rate_dps, throttle) end
+
 -- Sets the target velocity using a Vector3f object in a guided mode.
 ---@param vel_ned Vector3f_ud -- North, East, Down meters / second
+---@param align_yaw_to_target? boolean -- optionally align the yaw to the target, defaults to false: yaw is not changed. Only used on Copter.
 ---@return boolean -- true on success
-function vehicle:set_target_velocity_NED(vel_ned) end
+function vehicle:set_target_velocity_NED(vel_ned, align_yaw_to_target) end
 
 -- desc
 ---@param target_vel Vector3f_ud
@@ -2862,6 +2928,10 @@ function vehicle:reboot(hold_in_bootloader) end
 ---@return boolean
 function vehicle:is_taking_off() end
 
+-- Returns true if the vehicle's crash detection has triggered
+---@return boolean
+function vehicle:is_crashed() end
+
 -- desc
 ---@return boolean
 function vehicle:is_landing() end
@@ -2871,6 +2941,19 @@ function vehicle:is_landing() end
 ---@param new_start_location Location_ud
 ---@return boolean -- true on success
 function vehicle:set_crosstrack_start(new_start_location) end
+
+-- Temporarily enable/disable horizontal crosstrack path-following without touching
+-- the previous target location (unlike set_crosstrack_start above), so a vertical
+-- glide-slope calculation that also depends on it is left undisturbed. Save the
+-- prior state with get_crosstrack_enabled() and restore it when done.
+---@param enabled boolean
+---@return boolean -- true on success
+function vehicle:set_crosstrack_enabled(enabled) end
+
+-- Get whether horizontal crosstrack path-following is currently enabled.
+-- Returns nil if the vehicle does not support this.
+---@return boolean|nil
+function vehicle:get_crosstrack_enabled() end
 
 -- Register a custom mode. This behaves like guided mode but will report with a custom number and name
 ---@param number integer -- mode number to use, should be over 100
@@ -2925,6 +3008,11 @@ gcs = {}
 ---@param value number -- value to send
 function gcs:send_named_float(name, value) end
 
+-- send named integer value using NAMED_VALUE_INT message
+---@param name string -- up to 10 chars long
+---@param value integer -- value to send
+function gcs:send_named_int(name, value) end
+
 -- send named string value using NAMED_VALUE_STRING message
 ---@param name string -- up to 10 chars long
 ---@param value string -- value to send, up to 64 chars long
@@ -2960,12 +3048,12 @@ function gcs:set_message_interval(port_num, msg_id, interval_us) end
 ---| '16' # MAV_TYPE_FLAPPING_WING=16, /* Flapping wing | */
 ---| '17' # MAV_TYPE_KITE=17, /* Kite | */
 ---| '18' # MAV_TYPE_ONBOARD_CONTROLLER=18, /* Onboard companion controller | */
----| '19' # MAV_TYPE_VTOL_DUOROTOR=19, /* Two-rotor VTOL using control surfaces in vertical operation in addition. Tailsitter. | */
----| '20' # MAV_TYPE_VTOL_QUADROTOR=20, /* Quad-rotor VTOL using a V-shaped quad config in vertical operation. Tailsitter. | */
+---| '19' # MAV_TYPE_VTOL_TAILSITTER_DUOROTOR=19, /* Two-rotor VTOL using control surfaces in vertical operation in addition. Tailsitter. | */
+---| '20' # MAV_TYPE_VTOL_TAILSITTER_QUADROTOR=20, /* Quad-rotor VTOL using a V-shaped quad config in vertical operation. Tailsitter. | */
 ---| '21' # MAV_TYPE_VTOL_TILTROTOR=21, /* Tiltrotor VTOL | */
----| '22' # MAV_TYPE_VTOL_RESERVED2=22, /* VTOL reserved 2 | */
----| '23' # MAV_TYPE_VTOL_RESERVED3=23, /* VTOL reserved 3 | */
----| '24' # MAV_TYPE_VTOL_RESERVED4=24, /* VTOL reserved 4 | */
+---| '22' # MAV_TYPE_VTOL_FIXEDROTOR=22, /* VTOL with separate fixed rotors for hover and cruise flight | */
+---| '23' # MAV_TYPE_VTOL_TAILSITTER=23, /* Tailsitter VTOL | */
+---| '24' # MAV_TYPE_VTOL_TILTWING=24, /* Tiltwing VTOL | */
 ---| '25' # MAV_TYPE_VTOL_RESERVED5=25, /* VTOL reserved 5 | */
 ---| '26' # MAV_TYPE_GIMBAL=26, /* Gimbal | */
 ---| '27' # MAV_TYPE_ADSB=27, /* ADSB system | */
@@ -2984,7 +3072,14 @@ function gcs:set_message_interval(port_num, msg_id, interval_us) end
 ---| '40' # MAV_TYPE_IMU=40, /* IMU | */
 ---| '41' # MAV_TYPE_GPS=41, /* GPS | */
 ---| '42' # MAV_TYPE_WINCH=42, /* Winch | */
----| '43' # MAV_TYPE_ENUM_END=43, /*  | */
+---| '43' # MAV_TYPE_GENERIC_MULTIROTOR=43, /* Generic multirotor that does not fit into a specific type or whose type is unknown | */
+---| '44' # MAV_TYPE_ILLUMINATOR=44, /* Illuminator. An illuminator is a light source that is used for lighting up dark areas external to the system: e.g. a torch or searchlight (as opposed to a light source for illuminating the system itself, e.g. an indicator light). | */
+---| '45' # MAV_TYPE_SPACECRAFT_ORBITER=45, /* Orbiter spacecraft. Includes satellites orbiting terrestrial and extra-terrestrial bodies. Follows NASA Spacecraft Classification. | */
+---| '46' # MAV_TYPE_GROUND_QUADRUPED=46, /* A generic four-legged ground vehicle (e.g., a robot dog). | */
+---| '47' # MAV_TYPE_VTOL_GYRODYNE=47, /* VTOL hybrid of helicopter and autogyro. It has a main rotor for lift and separate propellers for forward flight. The rotor must be powered for hover but can autorotate in cruise flight. See: https://en.wikipedia.org/wiki/Gyrodyne | */
+---| '48' # MAV_TYPE_GRIPPER=48, /* Gripper | */
+---| '49' # MAV_TYPE_RADIO=49, /* Radio | */
+---| '50' # MAV_TYPE_ENUM_END=50, /*  | */
 function gcs:frame_type() end
 
 -- get the throttle value in %
@@ -3261,6 +3356,33 @@ function rangefinder:has_orientation(orientation) end
 ---@return integer
 function rangefinder:num_sensors() end
 
+-- Airspeed backend
+---@class (exact) AP_Airspeed_Backend_ud
+local AP_Airspeed_Backend_ud = {}
+
+-- Provide a differential pressure reading, in Pascal. Returns false if failed. If an airspeed is provided directly that will take priority and the differential pressure will not be used.
+---@param press_pa number
+---@return boolean
+function AP_Airspeed_Backend_ud:handle_script_differential_pressure(press_pa) end
+
+-- Provide an airspeed reading, in m/s. Returns false if failed
+---@param airspeed_ms number
+---@return boolean
+function AP_Airspeed_Backend_ud:handle_script_airspeed(airspeed_ms) end
+
+-- Provide a temperature reading, in degrees C. Returns false if failed
+---@param temperature_c number
+---@return boolean
+function AP_Airspeed_Backend_ud:handle_script_temperature(temperature_c) end
+
+-- Airspeed library methods
+airspeed = {}
+
+-- get backend based on airspeed instance provided, 0 indexed
+---@param instance integer
+---@return AP_Airspeed_Backend_ud|nil
+function airspeed:get_backend(instance) end
+
 -- Proximity backend methods
 ---@class (exact) AP_Proximity_Backend_ud
 local AP_Proximity_Backend_ud = {}
@@ -3482,55 +3604,56 @@ function gps:num_sensors() end
 ---@param data string -- binary data to inject
 function gps:inject_data(data) end
 
--- desc
+-- Object that can be passed to a scripting battery monitor backend
 ---@class (exact) BattMonitorScript_State_ud
 local BattMonitorScript_State_ud = {}
 
+-- Create BattMonitorScript_State object
 ---@return BattMonitorScript_State_ud
 function BattMonitorScript_State() end
 
--- set field
----@param value number
+-- set temperature
+---@param value number degrees Celsius
 function BattMonitorScript_State_ud:temperature(value) end
 
--- set field
----@param value number
+-- set consumed watt hours, if not provided the comsumed watt hours will be calculated from the consumed mah and voltage
+---@param value number watt hours
 function BattMonitorScript_State_ud:consumed_wh(value) end
 
--- set field
----@param value number
+-- set consumed milliampere hours, if not provided the comsumed mah will be calculated from the current draw
+---@param value number milliampere hours
 function BattMonitorScript_State_ud:consumed_mah(value) end
 
--- set field
----@param value number
+-- set current
+---@param value number amps
 function BattMonitorScript_State_ud:current_amps(value) end
 
--- set field
+-- set cycle_count
 ---@param value integer
 function BattMonitorScript_State_ud:cycle_count(value) end
 
 -- set array field
----@param index integer
----@param value integer
+---@param index integer -- 0 indexed
+---@param value integer -- voltage in millivolts
 function BattMonitorScript_State_ud:cell_voltages(index, value) end
 
--- set field
----@param value integer
+-- set the remaining capacity, if not provided the remaining capacity will be calculated from the consumed mah
+---@param value integer -- 0% to 100%
 function BattMonitorScript_State_ud:capacity_remaining_pct(value) end
 
--- set field
+-- set the number of avalable cells as set with `cell_voltages`
 ---@param value integer
 function BattMonitorScript_State_ud:cell_count(value) end
 
--- set field
----@param value number
+-- set voltage
+---@param value number volts
 function BattMonitorScript_State_ud:voltage(value) end
 
--- set field
----@param value boolean
+-- set battery monitor health
+---@param value boolean true if battery monitor is healthy
 function BattMonitorScript_State_ud:healthy(value) end
 
--- set state of health, 255 if not available (this is the defualt)
+-- set state of health, 255 if not available (this is the default)
 ---@param value integer
 function BattMonitorScript_State_ud:state_of_health_pct(value) end
 
@@ -3712,11 +3835,12 @@ function ahrs:set_home(loc) end
 ---@return Vector3f_ud|nil
 function ahrs:get_vel_innovations_and_variances_for_source(source) end
 
--- desc
+-- set the EKF position, velocity and yaw source set, returning false if it was not selected
 ---@param source_set_idx integer
 ---| '0' # PRIMARY
 ---| '1' # SECONDARY
 ---| '2' # TERTIARY
+---@return boolean
 function ahrs:set_posvelyaw_source_set(source_set_idx) end
 
 -- desc
@@ -3745,8 +3869,13 @@ function ahrs:earth_to_body(vector) end
 ---@return Vector3f_ud
 function ahrs:get_vibration() end
 
--- Return the estimated airspeed of the vehicle if available
+-- Return the Equivalent Air Speed of the vehicle if available
 ---@return number|nil -- airspeed in meters / second if available
+function ahrs:airspeed_EAS() end
+
+-- Return the Equivalent Air Speed of the vehicle if available
+---@return number|nil -- airspeed in meters / second if available
+---@deprecated -- airspeed_EAS
 function ahrs:airspeed_estimate() end
 
 -- desc
@@ -3777,7 +3906,14 @@ function ahrs:get_velocity_NED() end
 ---@return Vector2f_ud -- ground speed vector, North East, meters / second
 function ahrs:groundspeed_vector() end
 
+-- Returns nil, or a Vector3f containing the current wind estimate for the vehicle.
+---@return Vector3f_ud|nil -- wind estimate North, East, Down meters / second if available
+function ahrs:get_wind() end
+
 -- Returns a Vector3f containing the current wind estimate for the vehicle.
+-- Deprecated, use get_wind; this gives no indication of whether the vehicle
+-- actually has a valid wind estimate, so the returned vector may be zero or stale.
+---@deprecated Use get_wind
 ---@return Vector3f_ud -- wind estiamte North, East, Down meters / second
 function ahrs:wind_estimate() end
 
@@ -3987,12 +4123,16 @@ function mavlink:register_rx_msgid(msg_id) end
 function mavlink:receive_chan() end
 
 -- sends mavlink message, to use this function the call should be like this:
--- mavlink:send(chan, mavlink_msgs.encode("MSG_NAME", {param1 = value1, param2 = value2, ...}})
+-- mavlink:send_chan(chan, mavlink_msgs.encode("MSG_NAME", {param1 = value1, param2 = value2, ...}))
+-- To override the target, first capture both encode() results, then pass the target:
+-- local msgid, payload = mavlink_msgs.encode("MSG_NAME", message)
+-- mavlink:send_chan(chan, msgid, payload, target_system)
 ---@param chan integer
 ---@param msgid integer
 ---@param message string
+---@param target_system? uint32_t_ud|integer -- overrides the payload target and supplies the wide header; requires a target-system field. Signed Lua integers preserve their uint32 bit pattern.
 ---@return boolean|nil -- True if send was successful, false if send was not successful, nil if channel does not exist
-function mavlink:send_chan(chan, msgid, message) end
+function mavlink:send_chan(chan, msgid, message, target_system) end
 
 -- Block a given MAV_CMD from being processed by ArduPilot
 ---@param comand_id integer
@@ -4018,6 +4158,32 @@ function fence:get_margin_breach_time() end
 ---| 8 # Minimum altitude
 function fence:get_breaches() end
 
+-- Returns minimum safe altitude in meters and its altitude frame (i.e. alt_min + margin)
+---@return number altitude_m
+---@return integer frame -- 0:Above sea level, 1:Above Home, 2:Above Origin, 3:Above Terrain
+function fence:get_safe_alt_min() end
+
+-- Returns maximum safe altitude in meters and its altitude frame (i.e. alt_max - margin)
+---@return number altitude_m
+---@return integer frame -- 0:Above sea level, 1:Above Home, 2:Above Origin, 3:Above Terrain
+function fence:get_safe_alt_max() end
+
+-- Returns configured fences
+---@return integer fence_type bitmask
+---| 1 # Maximim altitude
+---| 2 # Circle
+---| 4 # Polygon
+---| 8 # Minimum altitude
+function fence:present() end
+
+-- Returns enabled fences
+---@return integer fence_type bitmask
+---| 1 # Maximim altitude
+---| 2 # Circle
+---| 4 # Polygon
+---| 8 # Minimum altitude
+function fence:get_enabled_fences() end
+
 -- Returns the type bitmask of any fence whose margins have been crossed
 ---@return integer fence_type bitmask
 ---| 1 # Maximim altitude
@@ -4034,6 +4200,16 @@ function fence:get_margin_breaches() end
 ---| 8 # Minimum altitude
 ---@return number -- distance
 function fence:get_breach_distance(fence_type) end
+
+-- Returns the direction and distance in meters to the nearest fence in NED frame given by the type bitmask
+---@param fence_type integer
+---| 1 # Maximim altitude
+---| 2 # Circle
+---| 4 # Polygon
+---| 8 # Minimum altitude
+---@return Vector3f_ud|nil -- direction and distance to breach in NED frame
+---@return Location_ud|nil -- location at the time of the breach
+function fence:get_breach_direction_NED(fence_type) end
 
 -- Rally library
 rally = {}
@@ -4162,56 +4338,105 @@ servo_telem = {}
 
 -- get servo telem for the given servo number
 ---@param servo_index integer -- 0 indexed servo number
----@return AP_Servo_Telem_Data_ud|nil
+---@return ServoTelemetryData_ud|nil
 function servo_telem:get_telem(servo_index) end
 
+-- update telemetry data for an servo instance
+---@param instance integer -- servo instance, 0 indexed
+---@param telemdata ServoTelemetryData_ud -- Data to update
+function servo_telem:update_telem_data(instance, telemdata) end
+
 -- Servo telemetry userdata object
----@class AP_Servo_Telem_Data_ud
-local AP_Servo_Telem_Data_ud = {}
+---@class ServoTelemetryData_ud
+local ServoTelemetryData_ud = {}
+
+-- Create new instance of ServoTelemetryData userdata object
+---@return ServoTelemetryData_ud
+function ServoTelemetryData() end
 
 -- Get timestamp of last telem update
 ---@return uint32_t_ud -- milliseconds since boot
-function AP_Servo_Telem_Data_ud:last_update_ms() end
+function ServoTelemetryData_ud:last_update_ms() end
 
 -- Get type spesfic status flags
 ---@return integer|nil -- flags or nil if not available
-function AP_Servo_Telem_Data_ud:status_flags() end
+function ServoTelemetryData_ud:status_flags() end
+
+-- Set type spesfic status flags
+---@param value integer
+function ServoTelemetryData_ud:status_flags(value) end
 
 -- Get pcb temperature in centidegrees
 ---@return integer|nil -- temperature in centidegrees or nil if not available
-function AP_Servo_Telem_Data_ud:pcb_temperature_cdeg() end
+function ServoTelemetryData_ud:pcb_temperature_cdeg() end
+
+-- Set pcb temperature in centidegrees
+---@param value integer -- temperature in centidegrees
+function ServoTelemetryData_ud:pcb_temperature_cdeg(value) end
 
 -- Get motor temperature in centidegrees
 ---@return integer|nil -- temperature in centidegrees or nil if not available
-function AP_Servo_Telem_Data_ud:motor_temperature_cdeg() end
+function ServoTelemetryData_ud:motor_temperature_cdeg() end
+
+-- Set motor temperature in centidegrees
+---@param value integer -- temperature in centidegrees
+function ServoTelemetryData_ud:motor_temperature_cdeg(value) end
 
 -- Get duty cycle
 ---@return integer|nil -- duty cycle 0% to 100% or nil if not available
-function AP_Servo_Telem_Data_ud:duty_cycle() end
+function ServoTelemetryData_ud:duty_cycle() end
+
+-- Set duty cycle
+---@param value integer -- duty cycle 0% to 100%
+function ServoTelemetryData_ud:duty_cycle(value) end
 
 -- get current
 ---@return number|nil -- current in amps or nil if not available
-function AP_Servo_Telem_Data_ud:current() end
+function ServoTelemetryData_ud:current() end
+
+-- Set current
+---@param value number -- current in amps
+function ServoTelemetryData_ud:current(value) end
 
 -- get voltage
 ---@return number|nil -- voltage in volts or nil if not available
-function AP_Servo_Telem_Data_ud:voltage() end
+function ServoTelemetryData_ud:voltage() end
+
+-- Set voltage
+---@param value number -- voltage in volts
+function ServoTelemetryData_ud:voltage(value) end
 
 -- get speed
 ---@return number|nil -- speed in degrees per second or nil if not available
-function AP_Servo_Telem_Data_ud:speed() end
+function ServoTelemetryData_ud:speed() end
+
+-- Set speed
+---@param value number -- speed in degrees per second
+function ServoTelemetryData_ud:speed(value) end
 
 -- get force
 ---@return number|nil -- force in newton meters or nil if not available
-function AP_Servo_Telem_Data_ud:force() end
+function ServoTelemetryData_ud:force() end
+
+-- Set force
+---@param value number -- force in newton meters
+function ServoTelemetryData_ud:force(value) end
 
 -- get measured position
 ---@return number|nil -- measured position in degrees or nil if not available
-function AP_Servo_Telem_Data_ud:measured_position() end
+function ServoTelemetryData_ud:measured_position() end
+
+-- Set measured position
+---@param value number -- measured position in degrees
+function ServoTelemetryData_ud:measured_position(value) end
 
 -- get commanded position
 ---@return number|nil -- comanded position in degrees or nil if not available
-function AP_Servo_Telem_Data_ud:command_position() end
+function ServoTelemetryData_ud:command_position() end
+
+-- Set commanded position
+---@param value number -- comanded position in degrees
+function ServoTelemetryData_ud:command_position(value) end
 
 -- simulator specific bindings
 sim = {}
@@ -4291,10 +4516,26 @@ function crsf:add_menu(name) end
 ---| '2' # PARAMETER WRITE
 function crsf:get_menu_event(events) end
 
+-- peek pending CRSF menu event and associated data
+---@return integer -- number of pending events in the queue
+---@return integer -- parameter id of the event
+---@return string -- binary encoded response payload
+---@return integer -- bitmask of triggered events
+---| '1' # PARAMETER READ
+---| '2' # PARAMETER WRITE
+function crsf:peek_menu_event() end
+
+-- pop a pending event from the queue and add it to the queue of responses that need sending
+function crsf:pop_menu_event() end
+
 -- send a CRSF parameter request response
 ---@param data string -- binary encoded response payload
 ---@return boolean -- true if the repsonse was successfully sent, false otherwise
 function crsf:send_write_response(data) end
+
+-- send a generic CRSF parameter request response
+---@return boolean -- true if the repsonse was successfully sent, false otherwise
+function crsf:send_response() end
 
 -- handle for DroneCAN message operations
 ---@class DroneCAN_Handle_ud
@@ -4329,4 +4570,156 @@ function DroneCAN_Handle_ud:request(target_node, payload) end
 ---@param payload string -- payload for message
 ---@return boolean -- true if send succeeded
 function DroneCAN_Handle_ud:broadcast(payload) end
+
+-- OSD scripting backend access
+osd = {}
+
+-- write a string to the OSD at the given column and row
+---@param col integer -- column (0-29 typically)
+---@param row integer -- row (0-15 typically)
+---@param text string -- text to display
+function osd:write(col, row, text) end
+
+-- flush the OSD buffer to the display
+function osd:flush() end
+
+-- clear the OSD buffer
+function osd:clear() end
+
+-- clear the buffer and draw the normal OSD screen into it; flush() shows it with anything written after it
+function osd:draw_screen() end
+
+-- get the aspect ratio correction factor
+---@return number
+function osd:get_aspect_ratio_correction() end
+
+-- get the current screen number
+---@return integer
+function osd:get_screen() end
+
+-- check if display is disabled
+---@return boolean
+function osd:display_disabled() end
+
+-- OAScripting class for ObjectAvoidance scripting interface
+OAScripting = {}
+
+-- find the threats (obstacles and fences) closest to a line (start_loc, end_loc)
+---@param start_loc Location_ud -- Location of the start of the line
+---@param end_loc Location_ud -- Location of the end of the line to check
+---@param lookahead_m number -- the furthest distance out from the line to check
+---@return number|nil distance_min_m -- distance to the closest threat found, or nil if none
+---@return OAObstacle_ud|nil obstacle -- the closest threat found
+function OAScripting:find_threats(start_loc, end_loc, lookahead_m) end
+
+-- As find_threats(), but AP_Avoidance (ADS-B/MAVLink) contacts only, excluding one
+-- specific contact by its src_id - for re-checking whether a DIFFERENT contact is still
+-- a conflict after the single-winner result of an earlier find_threats() call was
+-- dismissed as non-conflicting.
+---@param start_loc Location_ud -- Location of the start of the line
+---@param end_loc Location_ud -- Location of the end of the line to check
+---@param lookahead_m number -- the furthest distance out from the line to check
+---@param exclude_src_id integer -- src_id of the one contact to ignore
+---@return number|nil distance_min_m -- distance to the closest remaining threat found, or nil if none
+---@return OAObstacle_ud|nil obstacle -- the closest remaining threat found
+function OAScripting:find_threats_excluding(start_loc, end_loc, lookahead_m, exclude_src_id) end
+
+-- As find_threats(), but fences only - immune to being masked by a moving obstacle
+-- (ADS-B/MAVLink traffic) that happens to be closer along the same line. Checks the
+-- WHOLE line, not just its endpoint.
+---@param start_loc Location_ud -- Location of the start of the line
+---@param end_loc Location_ud -- Location of the end of the line to check
+---@param lookahead_m number -- the furthest distance out from the line to check
+---@return number|nil distance_min_m -- distance to the closest fence found, or nil if none
+---@return OAObstacle_ud|nil obstacle -- the closest fence found
+function OAScripting:find_fence_threats(start_loc, end_loc, lookahead_m) end
+
+-- find the aircraft closest to a Location
+---@param vehicle_loc Location_ud -- Location to search for aircraft
+---@param lookahead_m number -- the furthest horizontal distance out from vehicle_loc to check
+---@param vertical_lookahead_m number -- the largest altitude difference (m) to accept, i.e. the full vertical gate (e.g. AVD_WCLR_Z + margin)
+---@return number|nil distance_min_m -- distance to the closest aircraft found, or nil if none
+---@return OAObstacle_ud|nil aircraft -- the closest aircraft found
+function OAScripting:find_aircraft(vehicle_loc, lookahead_m, vertical_lookahead_m) end
+
+-- closest distance to the nearest fence boundary edge of the given fence category
+---@param loc Location_ud -- Location to measure the distance from
+---@param fence_type integer -- OBSTACLE_TYPE FENCE_* value to scope the search to that fence category; 0 or any non-fence value searches all polygon/circle fences
+---@return number|nil distance_m -- signed clearance in m to the nearest matching fence boundary edge - positive is clear, negative means already in breach of that boundary - or nil if none is loaded
+function OAScripting:fence_distance(loc, fence_type) end
+
+-- OAObstacle is a userdata object that holds obstacle information managed by OAScripting
+-- it is returned by calls to OAScripting methods, it can't be created or manipulated in Lua
+-- fields are accessed as getter/setter methods, eg obstacle:obstacle_type() to read
+---@class (exact) OAObstacle_ud
+local OAObstacle_ud = {}
+
+-- create OAObstacle object
+---@return OAObstacle_ud
+function OAObstacle() end
+
+-- get timestamp_ms field - time the obstacle was last updated in ms
+---@return integer
+function OAObstacle_ud:timestamp_ms() end
+
+-- set timestamp_ms field
+---@param value integer
+function OAObstacle_ud:timestamp_ms(value) end
+
+-- get src_id field - the MAV_SYSID of the obstacle if relevant
+---@return integer
+function OAObstacle_ud:src_id() end
+
+-- set src_id field
+---@param value integer
+function OAObstacle_ud:src_id(value) end
+
+-- get icao_code field - the ICAO code for an ADS-B aircraft
+---@return integer
+function OAObstacle_ud:icao_code() end
+
+-- set icao_code field
+---@param value integer
+function OAObstacle_ud:icao_code(value) end
+
+-- get emitter_type field - the ADSB_EMITTER_TYPE of the obstacle
+---@return integer
+function OAObstacle_ud:emitter_type() end
+
+-- set emitter_type field
+---@param value integer
+function OAObstacle_ud:emitter_type(value) end
+
+-- get obstacle_type field - the AP_OAAvoidance::ObstacleType of the obstacle
+---@return integer -- obstacle type
+---| '0'  # GENERAL
+---| '1'  # UNCREWED_AIRCRAFT
+---| '2'  # CREWED_AIRCRAFT
+---| '3'  # FENCE_HOME
+---| '4'  # FENCE_CIRCLE_INCLUSION
+---| '5'  # FENCE_CIRCLE_EXCLUSION
+---| '6'  # FENCE_POLYGON_INCLUSION
+---| '7'  # FENCE_POLYGON_EXCLUSION
+---| '8'  # FENCE_CUSTOM
+---| '9'  # PROXIMITY
+---| '10' # AIS
+---| '11' # FENCE_ALT_MAX
+---| '12' # FENCE_ALT_MIN
+function OAObstacle_ud:obstacle_type() end
+
+-- set obstacle_type field
+---@param value integer
+function OAObstacle_ud:obstacle_type(value) end
+
+-- get location field - the Location of this obstacle
+---@return Location_ud
+function OAObstacle_ud:location() end
+
+-- get position_NED_m field - position of this obstacle NED in meters from origin
+---@return Vector3f_ud
+function OAObstacle_ud:position_NED_m() end
+
+-- get velocity_NED_ms field - velocity of this obstacle in meters/second NED from origin
+---@return Vector3f_ud
+function OAObstacle_ud:velocity_NED_ms() end
 

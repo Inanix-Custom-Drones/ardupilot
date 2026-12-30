@@ -10,7 +10,7 @@ class GCS_Sub;
 enum GuidedSubMode {
     Guided_WP,
     Guided_Velocity,
-    Guided_PosVel,
+    Guided_PosVelAccel,
     Guided_Angle,
 };
 
@@ -22,15 +22,6 @@ enum AutoSubMode {
     Auto_NavGuided,
     Auto_Loiter,
     Auto_TerrainRecover
-};
-
-// RTL states
-enum RTLState {
-    RTL_InitialClimb,
-    RTL_ReturnHome,
-    RTL_LoiterAtHome,
-    RTL_FinalDescent,
-    RTL_Land
 };
 
 class Mode
@@ -85,18 +76,9 @@ protected:
     // navigation support functions
     virtual void run_autopilot() {}
 
-    // helper functions
-    bool is_disarmed_or_landed() const;
-
-    // functions to control landing
-    // in modes that support landing
-    void land_run_horizontal_control();
-    void land_run_vertical_control(bool pause_descent = false);
-
     // convenience references to avoid code churn in conversion:
     Parameters &g;
     ParametersG2 &g2;
-    AP_InertialNav &inertial_nav;
     AP_AHRS &ahrs;
     AP_Motors6DOF &motors;
     RC_Channel *&channel_roll;
@@ -136,7 +118,7 @@ public:
 
 protected:
 
-    const char *name() const override { return "MANUAL"; }
+    const char *name() const override { return "Manual"; }
     const char *name4() const override { return "MANU"; }
     Mode::Number number() const override { return Mode::Number::MANUAL; }
 };
@@ -159,7 +141,7 @@ public:
 
 protected:
 
-    const char *name() const override { return "ACRO"; }
+    const char *name() const override { return "Acro"; }
     const char *name4() const override { return "ACRO"; }
     Mode::Number number() const override { return Mode::Number::ACRO; }
 };
@@ -182,7 +164,7 @@ public:
 
 protected:
 
-    const char *name() const override { return "STABILIZE"; }
+    const char *name() const override { return "Stabilize"; }
     const char *name4() const override { return "STAB"; }
     Mode::Number number() const override { return Mode::Number::STABILIZE; }
 };
@@ -209,7 +191,7 @@ protected:
     void run_pre();
     void run_post();
 
-    const char *name() const override { return "ALT_HOLD"; }
+    const char *name() const override { return "Depth Hold"; }
     const char *name4() const override { return "ALTH"; }
     Mode::Number number() const override { return Mode::Number::ALT_HOLD; }
 };
@@ -231,7 +213,7 @@ public:
 
 protected:
 
-    const char *name() const override { return "SURFTRAK"; }
+    const char *name() const override { return "Surftrak"; }
     const char *name4() const override { return "STRK"; }
     Mode::Number number() const override { return Mode::Number::SURFTRAK; }
 
@@ -244,7 +226,7 @@ private:
     float rangefinder_target_cm;
 
     bool pilot_in_control;            // pilot is moving up/down
-    float pilot_control_start_z_cm;   // alt when pilot took control
+    float pilot_control_start_u_cm;   // alt when pilot took control
 };
 
 class ModeGuided : public Mode
@@ -265,23 +247,26 @@ public:
     bool guided_limit_check();
     void guided_limit_init_time_and_pos();
     void guided_set_angle(const Quaternion &q, float climb_rate_cms, bool use_yaw_rate, float yaw_rate_rads);
-    void guided_set_angle(const Quaternion&, float);
+    void guided_set_angle(const Quaternion &q, float climb_rate_cms);
     void guided_limit_set(uint32_t timeout_ms, float alt_min_cm, float alt_max_cm, float horiz_max_cm);
-    bool guided_set_destination_posvel(const Vector3f& destination, const Vector3f& velocity);
-    bool guided_set_destination_posvel(const Vector3f& destination, const Vector3f& velocity, bool use_yaw, float yaw_cd, bool use_yaw_rate, float yaw_rate_cds, bool relative_yaw);
-    bool guided_set_destination(const Vector3f& destination);
+    bool guided_set_posvelaccel_NEU_cm(const Vector3f& destination_neu_cm, const Vector3f& velocity_neu_cms, const Vector3f& accel_neu_cmss);
+    bool guided_set_posvelaccel_NEU_cm(const Vector3f& destination_neu_cm, const Vector3f& velocity_neu_cms, const Vector3f& accel_neu_cmss, bool use_yaw, float yaw_cd, bool use_yaw_rate, float yaw_rate_cds, bool relative_yaw);
     bool guided_set_destination(const Location&);
-    bool guided_set_destination(const Vector3f& destination, bool use_yaw, float yaw_cd, bool use_yaw_rate, float yaw_rate_cds, bool relative_yaw);
-    void guided_set_velocity(const Vector3f& velocity);
-    void guided_set_velocity(const Vector3f& velocity, bool use_yaw, float yaw_cd, bool use_yaw_rate, float yaw_rate_cds, bool relative_yaw);
+    bool guided_set_destination_NEU_cm(const Vector3f& destination_neu_cm, bool use_yaw, float yaw_cd, bool use_yaw_rate, float yaw_rate_cds, bool relative_yaw);
+    void guided_set_velocity_NEU_cms(const Vector3f& velocity_neu_cms);
+    void guided_set_velocity_NEU_cms(const Vector3f& velocity_neu_cms, bool use_yaw, float yaw_cd, bool use_yaw_rate, float yaw_rate_cds, bool relative_yaw);
     void guided_set_yaw_state(bool use_yaw, float yaw_cd, bool use_yaw_rate, float yaw_rate_cds, bool relative_angle);
+    // fills pos_neu_cm with the current Guided_PosVelAccel position target (NEU cm
+    // relative to EKF origin). returns false if not in Guided_PosVelAccel.
+    // velocity target not exposed; base GCS sends 0 with VX/VY/VZ_IGNORE.
+    bool get_posvelaccel_target_NEU_cm(Vector3f &pos_neu_cm) const;
     float get_auto_heading();
     void guided_limit_clear();
     void set_auto_yaw_mode(autopilot_yaw_mode yaw_mode);
 
 protected:
 
-    const char *name() const override { return "GUIDED"; }
+    const char *name() const override { return "Guided"; }
     const char *name4() const override { return "GUID"; }
     Mode::Number number() const override { return Mode::Number::GUIDED; }
 
@@ -290,12 +275,11 @@ protected:
 private:
     void guided_pos_control_run();
     void guided_vel_control_run();
-    void guided_posvel_control_run();
+    void guided_posvelaccel_control_run();
     void guided_angle_control_run();
-    void guided_takeoff_run();
     void guided_pos_control_start();
     void guided_vel_control_start();
-    void guided_posvel_control_start();
+    void guided_posvelaccel_control_start();
     void guided_angle_control_start();
 };
 
@@ -316,7 +300,7 @@ public:
     bool allows_arming(bool from_gcs) const override { return true; }
     bool is_autopilot() const override { return true; }
     bool auto_loiter_start();
-    void auto_wp_start(const Vector3f& destination);
+    void auto_wp_start_NEU_cm(const Vector3f& destination_neu_cm);
     void auto_wp_start(const Location& dest_loc);
     void auto_circle_movetoedge_start(const Location &circle_center, float radius_m, bool ccw_turn);
     void auto_circle_start();
@@ -328,7 +312,7 @@ public:
 
 protected:
 
-    const char *name() const override { return "AUTO"; }
+    const char *name() const override { return "Auto"; }
     const char *name4() const override { return "AUTO"; }
     Mode::Number number() const override { return Mode::Number::AUTO; }
 
@@ -359,7 +343,7 @@ public:
 
 protected:
 
-    const char *name() const override { return "POSHOLD"; }
+    const char *name() const override { return "Position Hold"; }
     const char *name4() const override { return "POSH"; }
     Mode::Number number() const override { return Mode::Number::POSHOLD; }
 
@@ -386,7 +370,7 @@ public:
 
 protected:
 
-    const char *name() const override { return "CIRCLE"; }
+    const char *name() const override { return "Circle"; }
     const char *name4() const override { return "CIRC"; }
     Mode::Number number() const override { return Mode::Number::CIRCLE; }
 };
@@ -407,7 +391,7 @@ public:
     bool is_autopilot() const override { return true; }
 
 protected:
-    const char *name() const override { return "SURFACE"; }
+    const char *name() const override { return "Surface"; }
     const char *name4() const override { return "SURF"; }
     Mode::Number number() const override { return Mode::Number::SURFACE; }
     bool nobaro_mode;
@@ -431,7 +415,7 @@ public:
 
 protected:
 
-    const char *name() const override { return "MOTORDETECT"; }
+    const char *name() const override { return "Motor Detection"; }
     const char *name4() const override { return "DETE"; }
     Mode::Number number() const override { return Mode::Number::MOTOR_DETECT; }
 };

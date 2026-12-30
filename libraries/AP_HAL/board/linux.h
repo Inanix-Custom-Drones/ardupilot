@@ -2,7 +2,6 @@
 
 #include <hwdef.h>
 
-#define HAL_BOARD_NAME "Linux"
 #define HAL_CPU_CLASS HAL_CPU_CLASS_1000
 #define HAL_MEM_CLASS HAL_MEM_CLASS_1000
 #define HAL_OS_SOCKETS 1
@@ -88,10 +87,7 @@
 #define HAL_GYROFFT_ENABLED 0
 #endif
 
-#if CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_NONE
-// we can use virtual CAN on native builds
-#define HAL_LINUX_USE_VIRTUAL_CAN 1
-#else
+#ifndef HAL_LINUX_USE_VIRTUAL_CAN
 #define HAL_LINUX_USE_VIRTUAL_CAN 0
 #endif
 
@@ -101,10 +97,6 @@
 
 #ifndef HAL_INS_RATE_LOOP
 #define HAL_INS_RATE_LOOP 1
-#endif
-
-#ifndef HAL_LINUX_GPIO_AERO_ENABLED
-#define HAL_LINUX_GPIO_AERO_ENABLED 0
 #endif
 
 #ifndef HAL_LINUX_GPIO_BBB_ENABLED
@@ -139,6 +131,10 @@
 #define HAL_LINUX_GPIO_RPI_ENABLED 0
 #endif
 
+#ifndef HAL_LINUX_GPIO_T3_GEM_O1_ENABLED
+#define HAL_LINUX_GPIO_T3_GEM_O1_ENABLED 0
+#endif
+
 #ifndef HAL_LINUX_GPIO_SYSFS_ENABLED
 #define HAL_LINUX_GPIO_SYSFS_ENABLED 0
 #endif
@@ -149,4 +145,8 @@
 
 #ifndef HAL_LINUX_GPIO_PB2_ENABLED
 #define HAL_LINUX_GPIO_PB2_ENABLED 0
+#endif
+
+#ifndef HAL_LINUX_SERIALLED_ENABLED
+#define HAL_LINUX_SERIALLED_ENABLED 0
 #endif

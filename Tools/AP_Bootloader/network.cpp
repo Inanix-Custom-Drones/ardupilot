@@ -306,7 +306,7 @@ void BL_Network::web_server_trampoline(void *ctx)
 #define STR(x) STR_HELPER(x)
 
 BL_Network::web_var BL_Network::variables[] = {
-    { "BOARD_NAME", CHIBIOS_BOARD_NAME },
+    { "BOARD_NAME", HAL_BOARD_NAME },
     { "BOARD_ID", STR(APJ_BOARD_ID)  },
     { "FLASH_SIZE", STR(BOARD_FLASH_SIZE)  },
 };
@@ -358,20 +358,26 @@ char *BL_Network::substitute_vars(const char *str, uint32_t size)
  */
 char *BL_Network::read_headers(SocketAPM *sock)
 {
-    char *ret = (char *)malloc(1024);
-    char *p = ret;
-    while (true) {
+    const size_t header_size = 1024;
+    char *ret = (char *)malloc(header_size);
+    if (ret == nullptr) {
+        return nullptr;
+    }
+    size_t length = 0;
+    while (length < header_size - 1) {
         char c;
         auto n = sock->recv(&c, 1, 100);
         if (n != 1) {
             break;
         }
-        *p++ = c;
-        if (p-ret >= 4 && strcmp(p-4, "\r\n\r\n") == 0) {
-            break;
+        ret[length++] = c;
+        if (length >= 4 && memcmp(ret + length - 4, "\r\n\r\n", 4) == 0) {
+            ret[length] = '\0';
+            return ret;
         }
     }
-    return ret;
+    free(ret);
+    return nullptr;
 }
 
 /*
@@ -463,7 +469,11 @@ void BL_Network::handle_post(SocketAPM *sock, uint32_t content_length)
     }
     flash_write_flush();
     flash_set_keep_unlocked(false);
+#if AP_CHECK_FIRMWARE_ENABLED
     const auto ok = check_good_firmware();
+#else
+    const auto ok = check_fw_result_t::CHECK_FW_OK;
+#endif
     if (ok == check_fw_result_t::CHECK_FW_OK) {
         need_launch = true;
         status_printf("Flash done: OK");
@@ -483,6 +493,10 @@ void BL_Network::handle_request(SocketAPM *sock)
       read HTTP headers
      */
     char *headers = read_headers(sock);
+    if (headers == nullptr) {
+        delete sock;
+        return;
+    }
 
     const char *header = "HTTP/1.1 200 OK\r\n"
         "Content-Type: text/html\r\n"
@@ -501,7 +515,7 @@ void BL_Network::handle_request(SocketAPM *sock)
             p += strlen(clen1);
             const uint32_t content_length = atoi(p);
             handle_post(sock, content_length);
-            delete headers;
+            free(headers);
             delete sock;
             return;
         }
@@ -516,7 +530,7 @@ void BL_Network::handle_request(SocketAPM *sock)
             WITH_SEMAPHORE(status_mtx);
             sock->send(bl_status, strlen(bl_status));
         }
-        delete headers;
+        free(headers);
         delete sock;
         return;
     }
@@ -533,10 +547,12 @@ void BL_Network::handle_request(SocketAPM *sock)
         sock->send(str, strlen(str));
     } else {
         char *msg2 = substitute_vars((const char *)msg, size);
-        sock->send(msg2, strlen(msg2));
-        delete msg2;
+        if (msg2 != nullptr) {
+            sock->send(msg2, strlen(msg2));
+            free(msg2);
+        }
     }
-    delete headers;
+    free(headers);
     delete sock;
     AP_ROMFS::free(msg);
 }
@@ -628,9 +644,9 @@ void BL_Network::init()
 }
 
 /*
-  save IP address from AP_Periph
+  restore IP address stashed away by AP_Periph
  */
-void BL_Network::save_comms_ip(void)
+void BL_Network::restore_comms_ip(void)
 {
     struct app_bootloader_comms *comms = (struct app_bootloader_comms *)HAL_RAM0_START;
     if (comms->magic == APP_BOOTLOADER_COMMS_MAGIC && comms->ip != 0) {

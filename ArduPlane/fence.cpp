@@ -66,7 +66,7 @@ void Plane::fence_check()
             case AC_Fence::Action::AUTOLAND_OR_RTL:
                 if (plane.control_mode_reason == ModeReason::FENCE_BREACHED &&
                     control_mode->is_guided_mode()) {
-                    set_mode(*previous_mode, ModeReason::FENCE_RETURN_PREVIOUS_MODE);
+                    IGNORE_RETURN(set_mode(*previous_mode, ModeReason::FENCE_RETURN_PREVIOUS_MODE));
                 }
                 break;
             default:
@@ -117,6 +117,7 @@ void Plane::fence_check()
         case AC_Fence::Action::SMART_RTL:
         case AC_Fence::Action::SMART_RTL_OR_LAND:
         case AC_Fence::Action::BRAKE:
+        case AC_Fence::Action::AUTO_RTL_OR_RTL:
             // invalid enumeration value for Plane
             break;
 
@@ -138,12 +139,12 @@ void Plane::fence_check()
                 break;
             }
 #endif
-            set_mode(mode_rtl, ModeReason::FENCE_BREACHED);
+            IGNORE_RETURN(set_mode(mode_rtl, ModeReason::FENCE_BREACHED));
             break;
 
         case AC_Fence::Action::GUIDED:
         case AC_Fence::Action::GUIDED_THROTTLE_PASS:
-            set_mode(mode_guided, ModeReason::FENCE_BREACHED);
+            IGNORE_RETURN(set_mode(mode_guided, ModeReason::FENCE_BREACHED));
 
             Location loc;
             if (fence.get_return_rally() != 0) {
@@ -154,14 +155,14 @@ void Plane::fence_check()
                     // fly to the return point using _retalt
                     loc.set_alt_cm(home.alt + 100.0 * fence.get_return_altitude(),
                                    Location::AltFrame::ABSOLUTE);
-                } else if (fence.get_safe_alt_min() >= fence.get_safe_alt_max()) {
+                } else if (fence.get_safe_alt_min_m() >= fence.get_safe_alt_max_m()) {
                     // invalid min/max, use RTL_altitude
                     loc.set_alt_cm(home.alt + g.RTL_altitude*100,
                                    Location::AltFrame::ABSOLUTE);
                 } else {
                     // fly to the return point, with an altitude half way between
                     // min and max
-                    loc.set_alt_cm(home.alt + 100.0f * (fence.get_safe_alt_min() + fence.get_safe_alt_max()) / 2,
+                    loc.set_alt_cm(home.alt + 100.0f * (fence.get_safe_alt_min_m() + fence.get_safe_alt_max_m()) / 2,
                                    Location::AltFrame::ABSOLUTE);
                 }
 

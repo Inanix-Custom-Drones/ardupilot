@@ -6,10 +6,11 @@ see https://ardupilot.org/dev/docs/sim-on-hardware.html
 AP_FLAKE8_CLEAN
 '''
 
+import os
 import subprocess
 import sys
-import os
 import tempfile
+
 from argparse import ArgumentParser
 
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../../Tools', 'autotest'))
@@ -47,6 +48,8 @@ parser.add_argument("--debug", action='store_true', default=False, help="create 
 parser.add_argument("--extra-hwdef", action='append', default=[], help="extra hwdef files")
 
 args, unknown_args = parser.parse_known_args()
+# vehicleinfo name, e.g. ArduCopter for both -v Copter and -v ArduCopter
+vehicle = vehicle_map.get(args.vehicle, args.vehicle)
 
 extra_hwdef = None
 
@@ -60,15 +63,16 @@ def run_program(cmd_list):
         sys.exit(1)
 
 
-frame_options = sorted(vinfo.options[vehicle_map[args.vehicle]]["frames"].keys())
+frame_options = sorted(vinfo.options[vehicle]["frames"].keys())
 frame_options_string = ' '.join(frame_options)
-if args.frame and args.frame not in frame_options and not not args.simclass.startswith('json:'):
+# a JSON simulator takes any frame string, e.g. json:<ip>
+if args.frame and args.frame not in frame_options and args.simclass != 'JSON':
     print(f"ERROR: invalid frame {args.frame}; must be one of {frame_options_string}")
     sys.exit(1)
 
 
-extra_hwdef = tempfile.NamedTemporaryFile(mode='w', delete=False)
-extra_defaults = tempfile.NamedTemporaryFile(mode='w')
+extra_hwdef = tempfile.NamedTemporaryFile(mode='w', delete=False)  # noqa: SIM115
+extra_defaults = tempfile.NamedTemporaryFile(mode='w')  # noqa: SIM115
 
 
 def hwdef_write(s):
@@ -86,7 +90,7 @@ def sohw_path(fname):
     return os.path.join(os.path.dirname(os.path.realpath(__file__)), fname)
 
 
-if args.vehicle == "plane":
+if vehicle == "ArduPlane":
     extra_hwdef_base = "plane-extra-hwdef-sitl-on-hw.dat"
     defaults_base = "plane-default.param"
 else:
@@ -94,17 +98,21 @@ else:
     defaults_base = "default.param"
 
 # add base hwdef to extra_hwdef
-hwdef_write(open(sohw_path(extra_hwdef_base), "r").read() + "\n")
+with open(sohw_path(extra_hwdef_base), "r") as in_file:
+    hwdef_write(in_file.read() + "\n")
 
 for f in args.extra_hwdef:
-    hwdef_write(open(f, "r").read() + "\n")
+    with open(f, "r") as in_file:
+        hwdef_write(in_file.read() + "\n")
 
 # add base defaults to extra_defaults
-defaults_write(open(sohw_path(defaults_base), "r").read() + "\n")
+with open(sohw_path(defaults_base), "r") as in_file:
+    defaults_write(in_file.read() + "\n")
 
 if args.defaults:
     for d in args.defaults.split(","):
-        defaults_write(open(d, "r").read() + "\n")
+        with open(d, "r") as in_file:
+            defaults_write(in_file.read() + "\n")
 
 if args.simclass:
     if args.simclass == 'Glider':
@@ -114,7 +122,7 @@ if args.simclass:
     hwdef_write("define AP_SIM_FRAME_CLASS %s\n" % args.simclass)
 if args.frame:
     hwdef_write('define AP_SIM_FRAME_STRING "%s"\n' % args.frame)
-    if vehicle_map[args.vehicle] == "ArduCopter" or args.simclass == "MultiCopter":
+    if vehicle == "ArduCopter" or args.simclass == "MultiCopter":
         frame_found = False
         frame_defines = {
             "quad": "AP_MOTORS_FRAME_QUAD_ENABLED",

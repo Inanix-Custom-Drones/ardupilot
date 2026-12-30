@@ -23,6 +23,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <cmath>
+#include <type_traits>
 
 #include <AP_HAL/AP_HAL.h>
 #include <AP_HAL/utility/RingBuffer.h>
@@ -40,10 +41,12 @@
 #define AP_PARAM_KEY_DUMP 0
 #endif
 
-#if defined(HAL_GCS_ENABLED)
-    #define AP_PARAM_DEFAULTS_ENABLED HAL_GCS_ENABLED
-#else
-    #define AP_PARAM_DEFAULTS_ENABLED 1
+#ifndef AP_PARAM_DEFAULTS_ENABLED
+    #if defined(HAL_GCS_ENABLED)
+        #define AP_PARAM_DEFAULTS_ENABLED HAL_GCS_ENABLED
+    #else
+        #define AP_PARAM_DEFAULTS_ENABLED 1
+    #endif
 #endif
 
 /*
@@ -63,7 +66,7 @@
 
 // allow for dynamically added tables when scripting enabled
 #ifndef AP_PARAM_DYNAMIC_ENABLED
-#define AP_PARAM_DYNAMIC_ENABLED AP_SCRIPTING_ENABLED
+#define AP_PARAM_DYNAMIC_ENABLED AP_EXTERNAL_BINDING_ENABLED
 #endif
 
 // maximum number of dynamically created tables (from scripts)
@@ -121,13 +124,19 @@
 #define AP_PARAM_FRAME_HELI         (1<<5)
 #define AP_PARAM_FRAME_BLIMP        (1<<6)
 
-// a variant of offsetof() to work around C++ restrictions.
-// this can only be used when the offset of a variable in a object
-// is constant and known at compile time
-#define AP_VAROFFSET(type, element) (((ptrdiff_t)(&((const type *)1)->element))-1)
+// use __builtin_offsetof which is more or less defined by Clang and GCC to work
+// on non-standard-layout C++ classes, and works in constexpr. as that isn't
+// standard-compliant, it raises "-Winvalid-offsetof" which we globally disable.
+// https://github.com/llvm/llvm-project/blob/5fa5ffeb6cb5bc9aa414c02513e44b8405f0e7cc/libcxx/include/__type_traits/datasizeof.h#L51
+// the first comma operator operand makes the compiler see element as used by
+// conjuring a class instance and passing element to an unevaluating function.
+#define AP_VAROFFSET(clazz, element) ((void)sizeof(std::declval<clazz>().element), (ptrdiff_t)__builtin_offsetof(clazz, element))
 
-// find the type of a variable given the class and element
-#define AP_CLASSTYPE(clazz, element) ((uint8_t)(((const clazz *) 1)->element.vtype))
+// get the internal type of an AP_Param variable given an arbitrary class and an
+// element on it. convert the element, which must be of type AP_Param or a
+// subclass, into a non-reference type. then get AP_Param's vtype member, which
+// is static const but varies depending on the subclass. works in constexpr!
+#define AP_CLASSTYPE(clazz, element) ((uint8_t)(std::remove_reference<decltype(clazz::element)>::type::vtype))
 
 // declare a group var_info line
 #define AP_GROUPINFO_FLAGS(name, idx, clazz, element, def, flags) { name, AP_VAROFFSET(clazz, element), {def_value : def}, flags, idx, AP_CLASSTYPE(clazz, element)}
@@ -229,6 +238,16 @@ public:
         const char *new_name;
     };
 
+    // as ConversionInfo, but for tables where every entry shares an
+    // old key which is supplied separately - e.g. one found at runtime
+    // with find_top_level_key_by_pointer().  Keeping the key out of
+    // the table allows the table to be a compile-time constant.
+    struct ConversionInfoNoKey {
+        uint32_t old_group_element; // index in old object
+        enum ap_var_type type; // AP_PARAM_*
+        const char *new_name;
+    };
+
     // param default table element
     struct defaults_table_struct {
         const char *name;   // parameter name
@@ -309,16 +328,29 @@ public:
     /// Uses token to look up AP_Param::Info for the variable
     void copy_name_token(const ParamToken &token, char *buffer, size_t bufferSize, bool force_scalar=false) const;
 
+    /// a variable found by find()
+    struct FoundParamInfo {
+        AP_Param *param;    // nullptr if the variable was not found
+        ap_var_type var_type;
+        uint16_t flags;
+    };
+
+    /// a variable found by find_by_index() or find_by_name()
+    struct FoundParamToken {
+        AP_Param *param;    // nullptr if the variable was not found
+        ap_var_type var_type;
+        ParamToken token;
+    };
+
     /// Find a variable by name.
     ///
     /// If the variable has no name, it cannot be found by this interface.
     ///
     /// @param  name            The full name of the variable to be found.
-    /// @param  flags           If non-null will be filled with parameter flags
-    /// @return                 A pointer to the variable, or nullptr if
-    ///                         it does not exist.
+    /// @param  found_param     Filled in with the variable, its type and its flags
+    /// @return                 true if the variable was found
     ///
-    static AP_Param * find(const char *name, enum ap_var_type *ptype, uint16_t *flags = nullptr);
+    static bool find(const char *name, FoundParamInfo &found_param) WARN_IF_UNUSED;
 
     /// set a default value by name
     ///
@@ -359,13 +391,13 @@ public:
     ///
     ///
     /// @param  idx             The index of the variable
-    /// @return                 A pointer to the variable, or nullptr if
-    ///                         it does not exist.
+    /// @param  found_param     Filled in with the variable, its type and its token
+    /// @return                 true if the variable was found
     ///
-    static AP_Param * find_by_index(uint16_t idx, enum ap_var_type *ptype, ParamToken *token);
+    static bool find_by_index(uint16_t idx, FoundParamToken &found_param) WARN_IF_UNUSED;
 
     // by-name equivalent of find_by_index()
-    static AP_Param* find_by_name(const char* name, enum ap_var_type *ptype, ParamToken *token);
+    static bool find_by_name(const char* name, FoundParamToken &found_param) WARN_IF_UNUSED;
 
     /// Find a variable by pointer
     ///
@@ -383,14 +415,6 @@ public:
     /// @return                 key for variable
     static bool find_top_level_key_by_pointer(const void *ptr, uint16_t &key);
 
-
-    /// Find a object in the top level var_info table
-    ///
-    /// If the variable has no name, it cannot be found by this interface.
-    ///
-    /// @param  name            The full name of the variable to be found.
-    ///
-    static AP_Param * find_object(const char *name);
 
     /// Notify GCS of current parameter value
     ///
@@ -436,7 +460,7 @@ public:
     }
 
     // returns storage space used:
-    static uint16_t storage_used() { return sentinal_offset; }
+    static uint16_t storage_used() { return sentinel_offset; }
 
     // returns storage space :
     static uint16_t storage_size() { return _storage.size(); }
@@ -476,6 +500,9 @@ public:
     static void         convert_old_parameters(const struct ConversionInfo *conversion_table, uint8_t table_size, uint8_t flags=0);
     // convert old vehicle parameters to new object parameters with scaling - assumes we use the same scaling factor for all values in the table
     static void         convert_old_parameters_scaled(const ConversionInfo *conversion_table, uint8_t table_size, float scaler, uint8_t flags);
+    // as above, for tables whose entries all share the old key old_key
+    static void         convert_old_parameters(uint16_t old_key, const ConversionInfoNoKey *conversion_table, uint8_t table_size, uint8_t flags=0);
+    static void         convert_old_parameters_scaled(uint16_t old_key, const ConversionInfoNoKey *conversion_table, uint8_t table_size, float scaler, uint8_t flags);
 
     // convert an object which was stored in a vehicle's G2 into a new
     // object in AP_Vehicle.cpp:
@@ -529,7 +556,7 @@ public:
       is used to find the old value of a parameter that has been
       removed from an object.
     */
-    static bool get_param_by_index(void *obj_ptr, uint8_t idx, ap_var_type old_ptype, void *pvalue);
+    static bool get_param_by_index(void *obj_ptr, uint32_t idx, ap_var_type old_ptype, void *pvalue);
     
     /// Erase all variables in EEPROM.
     ///
@@ -638,7 +665,7 @@ private:
     };
     static_assert(sizeof(struct EEPROM_header) == 4, "Bad EEPROM_header size!");
 
-    static uint16_t sentinal_offset;
+    static uint16_t sentinel_offset;
 
 /* This header is prepended to a variable stored in EEPROM.
  *  The meaning is as follows:
@@ -665,9 +692,9 @@ private:
     static const uint8_t        _group_level_shift = 6;
     static const uint8_t        _group_bits  = 18;
 
-    static const uint16_t       _sentinal_key   = 0x1FF;
-    static const uint8_t        _sentinal_type  = 0x1F;
-    static const uint8_t        _sentinal_group = 0xFF;
+    static const uint16_t       _sentinel_key   = 0x1FF;
+    static const uint8_t        _sentinel_type  = 0x1F;
+    static const uint8_t        _sentinel_group = 0xFF;
 
     static uint16_t             _frame_type_flags;
 
@@ -738,16 +765,16 @@ private:
                                     char *buffer,
                                     size_t buffer_size,
                                     uint8_t idx) const;
-    static AP_Param *           find_group(
+    static bool                 find_group(
                                     const char *name,
                                     uint16_t vindex,
                                     ptrdiff_t group_offset,
                                     const struct GroupInfo *group_info,
-                                    enum ap_var_type *ptype);
-    static void                 write_sentinal(uint16_t ofs);
+                                    FoundParamInfo &found_param);
+    static void                 write_sentinel(uint16_t ofs);
     static uint16_t             get_key(const Param_header &phdr);
     static void                 set_key(Param_header &phdr, uint16_t key);
-    static bool                 is_sentinal(const Param_header &phrd);
+    static bool                 is_sentinel(const Param_header &phrd);
     static bool                 scan(
                                     const struct Param_header *phdr,
                                     uint16_t *pofs);
@@ -778,7 +805,7 @@ private:
      */
     static bool count_defaults_in_file(const char *filename, uint16_t &num_defaults);
     static bool count_param_defaults(const volatile char *ptr, int32_t length, uint16_t &count);
-    static bool read_param_defaults_file(const char *filename, bool last_pass, uint16_t &idx);
+    static bool read_param_defaults_file(const char *filename, bool last_pass, uint16_t &idx, bool &done_all);
 
     // load a defaults.parm using AP_FileSystem:
     static void load_defaults_file_from_filesystem(const char *filename, bool lastpass);
@@ -818,6 +845,12 @@ private:
     static uint16_t             _count_marker_done;
     static HAL_Semaphore        _count_sem;
     static const struct Info *  _var_info;
+
+    // true if _parameter_count is the count of the parameters as they
+    // are now; the caller holds _count_sem
+    static bool count_is_current(void) {
+        return _parameter_count != 0 && _count_marker == _count_marker_done;
+    }
 
 #if AP_PARAM_DYNAMIC_ENABLED
     // allow for a dynamically allocated var table
@@ -861,6 +894,7 @@ private:
         bool force_save;
     };
     static ObjectBuffer_TS<struct param_save> save_queue;
+    static HAL_Semaphore save_sem;
     static bool registered_save_handler;
 
     // background function for saving parameters
@@ -874,6 +908,7 @@ private:
     };
     static defaults_list *default_list;
     static void check_default(AP_Param *ap, float *default_value);
+    static void purge_defaults_list_overrides(void);
 
     static bool eeprom_full;
 };
@@ -1093,6 +1128,16 @@ AP_PARAMDEF(float, Float, AP_PARAM_FLOAT);    // defines AP_Float, requires spec
 AP_PARAMDEF(int8_t, Int8, AP_PARAM_INT8);     // defines AP_Int8
 AP_PARAMDEF(int16_t, Int16, AP_PARAM_INT16);  // defines AP_Int16
 AP_PARAMDEF(int32_t, Int32, AP_PARAM_INT32);  // defines AP_Int32
+
+// unsigned types share the storage type of the signed type of the same size
+AP_PARAMDEF(uint8_t, UInt8, AP_PARAM_INT8);    // defines AP_UInt8
+AP_PARAMDEF(uint16_t, UInt16, AP_PARAM_INT16); // defines AP_UInt16
+AP_PARAMDEF(uint32_t, UInt32, AP_PARAM_INT32); // defines AP_UInt32
+
+// generic code accesses unsigned params via the signed type of the same size
+static_assert(sizeof(AP_UInt8) == sizeof(AP_Int8), "AP_UInt8 size");
+static_assert(sizeof(AP_UInt16) == sizeof(AP_Int16), "AP_UInt16 size");
+static_assert(sizeof(AP_UInt32) == sizeof(AP_Int32), "AP_UInt32 size");
 
 // declare a non-scalar type
 // this is used in AP_Math.h

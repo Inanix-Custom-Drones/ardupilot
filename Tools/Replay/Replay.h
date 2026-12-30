@@ -16,6 +16,7 @@
 #include <AP_Vehicle/AP_Vehicle.h>
 #include <AP_Vehicle/AP_FixedWing.h>
 #include <SRV_Channel/SRV_Channel.h>
+#include <AP_Arming/AP_Arming.h>
 
 #include "LogReader.h"
 
@@ -51,7 +52,7 @@ public:
 
     AP_FixedWing aparm;
 
-    AP_Int32 unused_log_bitmask; // logging is magic for Replay; this is unused
+    AP_UInt32 unused_log_bitmask; // logging is magic for Replay; this is unused
     struct LogStructure log_structure[256] = {
     };
 
@@ -60,11 +61,11 @@ public:
 
     SRV_Channels servo_channels;
 
-protected:
+    AP_Arming arming;
 
 protected:
 
-    const AP_Int32 &get_log_bitmask() override { return unused_log_bitmask; }
+    const AP_UInt32 &get_log_bitmask() override { return unused_log_bitmask; }
     const struct LogStructure *get_log_structures() const override {
         return log_structure;
     }

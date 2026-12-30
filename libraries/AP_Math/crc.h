@@ -29,6 +29,7 @@ uint8_t crc8_dvb_update(uint8_t crc, const uint8_t* buf, const uint16_t buf_len)
 uint8_t crc8_maxim(const uint8_t *data, uint16_t length);
 uint8_t crc8_sae(const uint8_t *data, uint16_t length);
 uint8_t crc8_rds02uf(const uint8_t *data, uint16_t length);
+uint8_t crc_xor_of_bytes(const uint8_t* data, uint16_t length);
 uint16_t crc_xmodem_update(uint16_t crc, uint8_t data);
 uint16_t crc_xmodem(const uint8_t *data, uint16_t len);
 uint32_t crc_crc32(uint32_t crc, const uint8_t *buf, uint32_t size);
@@ -69,5 +70,5 @@ uint8_t parity(uint8_t byte);
 // (i.e. shoved into a uint8_t)
 uint8_t crc_sum_of_bytes(const uint8_t *data, uint16_t count);
 
-// sums the bytes in the supplied buffer, returns that sum mod 0xFFFF
+// sums the bytes in the supplied buffer, returns that sum mod 0x10000
 uint16_t crc_sum_of_bytes_16(const uint8_t *data, uint16_t count);

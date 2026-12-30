@@ -17,10 +17,15 @@
   or by setting Q_TAILSIT_MOTMX nonzero and Q_FRAME_CLASS and Q_FRAME_TYPE
   to a configuration supported by AP_MotorsMatrix
  */
-#include "tailsitter.h"
-#include "Plane.h"
 
-#if HAL_QUADPLANE_ENABLED
+#include <AP_Motors/AP_Motors_config.h>
+
+#include "tailsitter.h"
+
+#if AP_PLANE_TAILSITTER_ENABLED
+
+#include "Plane.h"
+#include "quadplane.h"
 
 const AP_Param::GroupInfo Tailsitter::var_info[] = {
 
@@ -85,7 +90,7 @@ const AP_Param::GroupInfo Tailsitter::var_info[] = {
 
     // @Param: RLL_MX
     // @DisplayName: Maximum Roll angle
-    // @Description: Maximum Allowed roll angle for tailsitters. If this is zero then Q_ANGLE_MAX is used.
+    // @Description: Maximum Allowed roll angle for tailsitters. If this is zero then Q_A_ANGLE_MAX is used.
     // @Units: deg
     // @Range: 0 80
     // @User: Standard
@@ -183,13 +188,15 @@ static const struct AP_Param::defaults_table_struct defaults_table_tailsitter[] 
     { "RUDD_DT_GAIN",      10 },
     { "Q_TRANSITION_MS",   2000 },
     { "Q_TRANS_DECEL",    6 },
-    { "Q_A_ACCEL_P_MAX",    30000},
-    { "Q_A_ACCEL_R_MAX",    30000},
-    { "Q_P_POSXY_P",        0.5},
-    { "Q_P_VELXY_P",        1.0},
-    { "Q_P_VELXY_I",        0.5},
-    { "Q_P_VELXY_D",        0.25},
-    
+    { "Q_A_ACC_P_MAX",     300},
+    { "Q_A_ACC_R_MAX",     300},
+    { "Q_P_NE_POS_P",        0.5},
+    { "Q_P_NE_VEL_P",        1.0},
+    { "Q_P_NE_VEL_I",        0.5},
+    { "Q_P_NE_VEL_D",        0.25},
+    // Control surface tailsitters don't like descending fast, especially if they are still moving.
+    // A 5 second pause before descent gives them a chance to stabilize
+    { "Q_RTL_PAUSE_TIME",     5.0},
 };
 
 Tailsitter::Tailsitter(QuadPlane& _quadplane, AP_MotorsMulticopter*& _motors):quadplane(_quadplane),motors(_motors)
@@ -197,10 +204,22 @@ Tailsitter::Tailsitter(QuadPlane& _quadplane, AP_MotorsMulticopter*& _motors):qu
     AP_Param::setup_object_defaults(this, var_info);
 }
 
+/*
+  return true if Q_FRAME_CLASS is the dual-motor tailsitter frame
+ */
+bool Tailsitter::is_dual_motor_frame() const
+{
+#if AP_MOTORS_FRAME_TAILSITTER_ENABLED
+    return quadplane.frame_class == AP_Motors::MOTOR_FRAME_TAILSITTER;
+#else
+    return false;
+#endif  // AP_MOTORS_FRAME_TAILSITTER_ENABLED
+}
+
 void Tailsitter::setup()
 {
     // Set tailsitter enable flag based on old heuristics
-    if (!enable.configured() && (((quadplane.frame_class == AP_Motors::MOTOR_FRAME_TAILSITTER) || (motor_mask != 0)) && (quadplane.tiltrotor.type != Tiltrotor::TILT_TYPE_BICOPTER))) {
+    if (!enable.configured() && (((is_dual_motor_frame()) || (motor_mask != 0)) && (quadplane.tiltrotor.type != Tiltrotor::TILT_TYPE_BICOPTER))) {
         enable.set_and_save(1);
     }
 
@@ -217,7 +236,7 @@ void Tailsitter::setup()
 
     // TODO: update this if servo function assignments change
     // used by relax_attitude_control() to control special behavior for vectored tailsitters
-    _is_vectored = (quadplane.frame_class == AP_Motors::MOTOR_FRAME_TAILSITTER) &&
+    _is_vectored = (is_dual_motor_frame()) &&
                    (!is_zero(vectored_hover_gain) &&
                     (SRV_Channels::function_assigned(SRV_Channel::k_tiltMotorLeft) ||
                      SRV_Channels::function_assigned(SRV_Channel::k_tiltMotorRight)));
@@ -229,7 +248,7 @@ void Tailsitter::setup()
     _have_v_tail = SRV_Channels::function_assigned(SRV_Channel::k_vtail_left) || SRV_Channels::function_assigned(SRV_Channel::k_vtail_right);
 
     // set defaults for dual/single motor tailsitter
-    if (quadplane.frame_class == AP_Motors::MOTOR_FRAME_TAILSITTER) {
+    if (is_dual_motor_frame()) {
         AP_Param::set_defaults_from_table(defaults_table_tailsitter, ARRAY_SIZE(defaults_table_tailsitter));
     }
 
@@ -257,7 +276,7 @@ void Tailsitter::setup()
  */
 bool Tailsitter::is_control_surface_tailsitter(void) const
 {
-    return quadplane.frame_class == AP_Motors::MOTOR_FRAME_TAILSITTER
+    return is_dual_motor_frame()
            && ( is_zero(vectored_hover_gain) || !SRV_Channels::function_assigned(SRV_Channel::k_tiltMotorLeft));
 }
 
@@ -342,7 +361,10 @@ void Tailsitter::output(void)
 
         if (!quadplane.assisted_flight) {
             // set AP_MotorsMatrix throttles for forward flight
-            motors->output_motor_mask(throttle, uint32_t(motor_mask.get()), plane.rudder_dt);
+            // Output throttle to masked motors and zero all others
+            const uint32_t mask = uint32_t(motor_mask.get());
+            motors->output_motor_mask(0.0, ~mask, 0.0);
+            motors->output_motor_mask(throttle, mask, plane.rudder_dt);
 
             // No tilt output unless forward gain is set
             float tilt_left = 0.0;
@@ -444,9 +466,12 @@ void Tailsitter::output(void)
     if (plane.arming.is_armed_and_safety_off()) {
         // scale surfaces for throttle
         speed_scaling();
-    } else if (tailsitter_motors != nullptr) {
+    }
+#if AP_MOTORS_TAILSITTER_ENABLED
+    else if (tailsitter_motors != nullptr) {
         tailsitter_motors->set_min_throttle(0.0);
     }
+#endif  // AP_MOTORS_TAILSITTER_ENABLED
 
     // No tilt output unless hover gain is set
     float tilt_left = 0.0;
@@ -707,7 +732,7 @@ void Tailsitter::speed_scaling(void)
         // https://web.mit.edu/16.unified/www/FALL/thermodynamics/notes/node86.html
 
         float airspeed;
-        if (!quadplane.ahrs.airspeed_estimate(airspeed)) {
+        if (!quadplane.ahrs.airspeed_EAS(airspeed)) {
             // No airspeed estimate, use throttle scaling
             spd_scaler = throttle_scaler;
 
@@ -750,7 +775,11 @@ void Tailsitter::speed_scaling(void)
                     float reverse_airspeed = 0.0;
                     Vector3f vel;
                     if (quadplane.ahrs.get_velocity_NED(vel)) {
-                        reverse_airspeed = quadplane.ahrs.earth_to_body(vel - quadplane.ahrs.wind_estimate()).x;
+                        Vector3f wind;
+                        // use the estimate even if it is not marked
+                        // valid, to preserve existing behaviour
+                        IGNORE_RETURN(quadplane.ahrs.get_wind(wind));
+                        reverse_airspeed = quadplane.ahrs.earth_to_body(vel - wind).x;
                     }
                     // make sure actually negative
                     reverse_airspeed = MIN(reverse_airspeed, 0.0);
@@ -786,9 +815,11 @@ void Tailsitter::speed_scaling(void)
         SRV_Channels::set_output_scaled(functions[i], v);
     }
 
+#if AP_MOTORS_TAILSITTER_ENABLED
     if (tailsitter_motors != nullptr) {
         tailsitter_motors->set_min_throttle(disk_loading_min_throttle);
     }
+#endif  // AP_MOTORS_TAILSITTER_ENABLED
 
     // Record for log
     log_data.throttle_scaler = throttle_scaler;
@@ -832,7 +863,7 @@ void Tailsitter_Transition::update()
     const uint32_t now = millis();
 
     float aspeed;
-    bool have_airspeed = quadplane.ahrs.airspeed_estimate(aspeed);
+    bool have_airspeed = quadplane.ahrs.airspeed_EAS(aspeed);
     quadplane.assisted_flight = quadplane.assist.should_assist(aspeed, have_airspeed);
 
     if (transition_state != State::DONE) {
@@ -897,7 +928,7 @@ void Tailsitter_Transition::VTOL_update()
 
     if (transition_state == State::ANGLE_WAIT_VTOL) {
         float aspeed;
-        bool have_airspeed = quadplane.ahrs.airspeed_estimate(aspeed);
+        bool have_airspeed = quadplane.ahrs.airspeed_EAS(aspeed);
         // provide assistance in forward flight portion of tailsitter transition
         quadplane.assisted_flight = quadplane.assist.should_assist(aspeed, have_airspeed);
         if (!quadplane.tailsitter.transition_vtol_complete()) {
@@ -917,6 +948,20 @@ void Tailsitter_Transition::VTOL_update()
         quadplane.assist.reset();
     }
     restart();
+}
+
+// return the transition state for logging
+Transition::LogEnum Tailsitter_Transition::get_log_enum() const
+{
+    switch (transition_state) {
+    case State::ANGLE_WAIT_FW:
+        return LogEnum::TAILSITTER_ANGLE_WAIT_FW;
+    case State::ANGLE_WAIT_VTOL:
+        return LogEnum::TAILSITTER_ANGLE_WAIT_VTOL;
+    case State::DONE:
+        break;
+    }
+    return LogEnum::TAILSITTER_DONE;
 }
 
 // return true if we should show VTOL view
@@ -1057,4 +1102,21 @@ bool Tailsitter_Transition::allow_weathervane()
     return !tailsitter.in_vtol_transition() && (vtol_limit_start_ms == 0);
 }
 
-#endif  // HAL_QUADPLANE_ENABLED
+#else
+// stub implementations for when tailsitter support is not compiled
+// in.  Fine-grained defines throughout the code are intrusive.
+const AP_Param::GroupInfo Tailsitter::var_info[] = {
+    AP_GROUPEND
+};
+
+Tailsitter::Tailsitter(QuadPlane& _quadplane, AP_MotorsMulticopter*& _motors):quadplane(_quadplane),motors(_motors) { }
+bool Tailsitter::active(void) { return false; }
+bool Tailsitter::is_in_fw_flight(void) const { return false; }
+bool Tailsitter::relax_pitch(void) { return true; }
+void Tailsitter::write_log() { }
+bool Tailsitter::is_control_surface_tailsitter(void) const { return false; }
+void Tailsitter::output(void) { }
+bool Tailsitter::in_vtol_transition(uint32_t now) const { return false; }
+void Tailsitter::check_input(void) { }
+void Tailsitter::setup(void) { }
+#endif  // AP_PLANE_TAILSITTER_ENABLED

@@ -40,7 +40,7 @@ public:
 
     void update(float range) override;
 
-    uint32_t packet_for_alt(uint16_t alt_cm, uint8_t *buffer, uint8_t buflen) override;
+    uint32_t packet_for_alt(float alt_m, uint8_t *buffer, uint8_t buflen) override;
 
     // 20Hz; if Wasp driver doesn't get a reading each time its update
     // is called it goes NoData
@@ -66,10 +66,11 @@ private:
     const struct {
         const char *name;
         char *value;
+        uint8_t value_size;
     } string_configs[3] {
-        { "FMT", config.format },
-        { "BAUD", config.baud },
-        { "LBE", config.lbe },
+        { "FMT", config.format, sizeof(config.format) },
+        { "BAUD", config.baud, sizeof(config.baud) },
+        { "LBE", config.lbe, sizeof(config.lbe) },
     };
     const struct {
         const char *name;

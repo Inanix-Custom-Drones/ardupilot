@@ -16,9 +16,9 @@ public:
     AC_Loiter(const AP_AHRS_View& ahrs, AC_PosControl& pos_control, const AC_AttitudeControl& attitude_control);
 
     // Sets the initial loiter target position in meters from the EKF origin.
-    // - position_neu_m: horizontal position in the NE frame, in meters.
+    // - position_ne_m: horizontal position in the NE frame, in meters.
     // - Initializes internal control state including acceleration targets and feed-forward planning.
-    void init_target_m(const Vector2p& position_neu_m);
+    void init_target_m(const Vector2p& position_ne_m);
 
     // Initializes the loiter controller using the current position and velocity.
     // Updates feed-forward velocity, predicted acceleration, and resets control state.
@@ -72,7 +72,6 @@ public:
     void update(bool avoidance_on = true);
 
     // Sets the maximum allowed horizontal loiter speed in m/s.
-    // Internally converts to cm/s and clamps to a minimum of LOITER_SPEED_MIN_CMS.
     void set_speed_max_NE_ms(float speed_max_NE_ms);
 
     // Returns the desired roll angle in centidegrees from the loiter controller.
@@ -91,6 +90,9 @@ public:
     // Directional only; magnitude is handled by the attitude controller.
     Vector3f get_thrust_vector() const { return _pos_control.get_thrust_vector(); }
 
+    // perform any required parameter conversions
+    void convert_parameters();
+
     static const struct AP_Param::GroupInfo var_info[];
 
 protected:
@@ -105,6 +107,9 @@ protected:
     // - Resulting velocity and acceleration are sent to the position controller.
     void calc_desired_velocity(bool avoidance_on = true);
 
+    // Returns accel_turn_mss shortened so that |accel_pilot_mss + turn| does not exceed the pilot lean angle limit.
+    Vector2f limit_turn_accel(const Vector2f& accel_pilot_mss, const Vector2f& accel_turn_mss) const;
+
     // references and pointers to external libraries
     const AP_AHRS_View&     _ahrs;
     AC_PosControl&          _pos_control;
@@ -112,12 +117,12 @@ protected:
 
     // parameters
     AP_Float    _angle_max_deg;         // Maximum pilot-commanded lean angle in degrees. Set to zero to default to 2/3 of PSC_ANGLE_MAX (or Q_ANGLE_MAX for QuadPlane).
-    AP_Float    _speed_max_ne_cms;      // Maximum horizontal speed in cm/s while in loiter mode. Used to limit both user and internal trajectory velocities.
-    AP_Float    _accel_max_ne_cmss;     // Maximum horizontal acceleration (in cm/s²) applied during normal loiter corrections.
-    AP_Float    _brake_accel_max_cmss;  // Maximum braking acceleration (in cm/s²) applied when pilot sticks are released.
-    AP_Float    _brake_jerk_max_cmsss;  // Maximum braking jerk (in cm/s³) applied during braking transitions after pilot release.
+    AP_Float    _speed_max_ne_ms;       // Maximum horizontal speed in m/s while in loiter mode. Used to limit both user and internal trajectory velocities.
+    AP_Float    _accel_max_ne_mss;      // Maximum horizontal acceleration (in m/s²) applied during normal loiter corrections.
+    AP_Float    _brake_accel_max_mss;   // Maximum braking acceleration (in m/s²) applied when pilot sticks are released.
+    AP_Float    _brake_jerk_max_msss;   // Maximum braking jerk (in m/s³) applied during braking transitions after pilot release.
     AP_Float    _brake_delay_s;         // Delay in seconds before braking begins after sticks are centered. Prevents premature deceleration during brief pauses.
-    AP_Int8     _options;               // Loiter options bit mask
+    AP_UInt8    _options;               // Loiter options bit mask
 
     // Bitfields of LOITER_OPTIONS
     enum class LoiterOption {
@@ -130,6 +135,7 @@ protected:
     Vector2f    _predicted_accel_ne_mss;    // Predicted acceleration in m/s² based on internal rate shaping of pilot input.
     Vector2f    _predicted_euler_angle_rad; // Predicted roll/pitch angles (in radians) used for rate shaping of pilot input.
     Vector2f    _predicted_euler_rate;      // Predicted roll/pitch angular rates (in rad/s) for pilot acceleration shaping.
+    Vector2f    _predicted_euler_accel;     // Predicted roll/pitch angular rates (in rad/s) for pilot acceleration shaping.
     uint32_t    _brake_timer_ms;            // Timestamp (in ms) when braking logic was last triggered (sticks released).
     float       _brake_accel_mss;           // Current braking acceleration in m/s², updated using jerk limits over time.
 };

@@ -15,7 +15,7 @@
 
 #include "AP_Scripting_config.h"
 
-#if AP_SCRIPTING_ENABLED
+#if AP_SCRIPTING_LUA_ENABLED
 
 #include "lua_scripts.h"
 #include <AP_HAL/AP_HAL.h>
@@ -24,13 +24,16 @@
 
 #include <AP_Scripting/lua_generated_bindings.h>
 
+#if AP_SCRIPTING_LUA_COVERAGE_ENABLED
+#include "lua/src/lobject.h"
+#endif
+
 #define DISABLE_INTERRUPTS_FOR_SCRIPT_RUN 0
 
 extern const AP_HAL::HAL& hal;
 #define ENABLE_DEBUG_MODULE 0
 
 bool lua_scripts::overtime;
-jmp_buf lua_scripts::panic_jmp;
 char *lua_scripts::error_msg_buf;
 HAL_Semaphore lua_scripts::error_msg_buf_sem;
 uint8_t lua_scripts::print_error_count;
@@ -49,7 +52,7 @@ static const char *get_error_object_message(lua_State *L) {
     return m;
 }
 
-lua_scripts::lua_scripts(const AP_Int32 &vm_steps, const AP_Int32 &heap_size, AP_Int8 &debug_options)
+lua_scripts::lua_scripts(const AP_Int32 &vm_steps, const AP_Int32 &heap_size, AP_UInt8 &debug_options)
     : _vm_steps(vm_steps),
       _debug_options(debug_options)
 {
@@ -61,7 +64,69 @@ lua_scripts::~lua_scripts() {
     _heap.destroy();
 }
 
+#if AP_SCRIPTING_LUA_COVERAGE_ENABLED
+// Line coverage, for use by autotest.  Hit counts are kept in a
+// registry table as stats[source][line] = count, which scripts see as
+// the global luacov_stats.  Every line holding code gets an entry when
+// its source first runs, so lines which never ran can be told apart
+// from lines with no code, and running code never adds entries to a
+// source's table while a script may be traversing it.
+// Limitation: lines are only registered for the first chunk run under
+// each source name.  If a different chunk is later run under the same
+// name (e.g. a module changed on disk and loaded again) lines of it
+// which never run are missing from the stats rather than counted as
+// unrun, and lines which do run are added while a save may be
+// traversing the table.
+
+// registry key of the stats table, created by run_engine()
+#define LUA_COVERAGE_STATS_KEY "AP_LUA_COVERAGE"
+
+// add a zero count to the table on the top of the stack for each line
+// of code in p and the functions defined within it
+static void add_coverage_lines(lua_State *L, const Proto *p)
+{
+    for (int i = 0; i < p->sizelineinfo; i++) {
+        lua_pushinteger(L, 0);
+        lua_rawseti(L, -2, p->lineinfo[i]);
+    }
+    for (int i = 0; i < p->sizep; i++) {
+        add_coverage_lines(L, p->p[i]);
+    }
+}
+
+static void coverage_line_hook(lua_State *L, lua_Debug *ar)
+{
+    const int saved_top = lua_gettop(L);
+    if (!lua_getinfo(L, "Sf", ar)) {
+        return;
+    }
+    lua_getfield(L, LUA_REGISTRYINDEX, LUA_COVERAGE_STATS_KEY);
+    if (lua_getfield(L, -1, ar->source) != LUA_TTABLE) {
+        // the first line run from a source is always in its main
+        // chunk, so the function being run holds all of its code
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_setfield(L, -3, ar->source);
+        add_coverage_lines(L, ((const LClosure *)lua_topointer(L, -3))->p);
+    }
+    lua_rawgeti(L, -1, ar->currentline);
+    const lua_Integer count = lua_tointeger(L, -1);
+    lua_pop(L, 1);
+    lua_pushinteger(L, count + 1);
+    lua_rawseti(L, -2, ar->currentline);
+    lua_settop(L, saved_top);
+}
+#endif  // AP_SCRIPTING_LUA_COVERAGE_ENABLED
+
 void lua_scripts::hook(lua_State *L, lua_Debug *ar) {
+#if AP_SCRIPTING_LUA_COVERAGE_ENABLED
+    if (ar->event == LUA_HOOKLINE) {
+        coverage_line_hook(L, ar);
+        return;
+    }
+#endif
+
     lua_scripts::overtime = true;
 
     // we need to aggressively bail out as we are over time
@@ -130,12 +195,6 @@ void lua_scripts::set_and_print_new_error_message(MAV_SEVERITY severity, const c
     print_error(severity);
 }
 
-int lua_scripts::atpanic(lua_State *L) {
-    set_and_print_new_error_message(MAV_SEVERITY_CRITICAL, "Panic: %s", get_error_object_message(L));
-    longjmp(panic_jmp, 1);
-    return 0;
-}
-
 // helper for print and log of runtime stats
 void lua_scripts::update_stats(const char *name, uint32_t run_time, int total_mem, int run_mem)
 {
@@ -166,39 +225,32 @@ void lua_scripts::update_stats(const char *name, uint32_t run_time, int total_me
 #endif // HAL_LOGGING_ENABLED
 }
 
-lua_scripts::script_info *lua_scripts::load_script(lua_State *L, char *filename) {
+bool lua_scripts::load_script(lua_State *L, script_info *new_script) {
+    const char *filename = new_script->name;
+
     if (int error = luaL_loadfile(L, filename)) {
         switch (error) {
             case LUA_ERRSYNTAX:
                 set_and_print_new_error_message(MAV_SEVERITY_CRITICAL, "Error: %s", get_error_object_message(L));
                 lua_pop(L, lua_gettop(L));
-                return nullptr;
+                return false;
             case LUA_ERRMEM:
                 set_and_print_new_error_message(MAV_SEVERITY_CRITICAL, "Insufficent memory loading %s", filename);
                 lua_pop(L, lua_gettop(L));
-                return nullptr;
+                return false;
             case LUA_ERRFILE:
                 set_and_print_new_error_message(MAV_SEVERITY_CRITICAL, "Unable to load the file: %s", get_error_object_message(L));
                 lua_pop(L, lua_gettop(L));
-                return nullptr;
+                return false;
             default:
                 set_and_print_new_error_message(MAV_SEVERITY_CRITICAL, "Unknown error (%d) loading %s", error, filename);
                 lua_pop(L, lua_gettop(L));
-                return nullptr;
+                return false;
         }
     }
 
     const int loadMem = lua_gc(L, LUA_GCCOUNT, 0) * 1024 + lua_gc(L, LUA_GCCOUNTB, 0);
     const uint32_t loadStart = AP_HAL::micros();
-
-    script_info *new_script = (script_info *)_heap.allocate(sizeof(script_info));
-    if (new_script == nullptr) {
-        // No memory, shouldn't happen, we even attempted to do a GC
-        set_and_print_new_error_message(MAV_SEVERITY_CRITICAL, "Insufficent memory loading %s", filename);
-        lua_pop(L, 1); // we can't use the function we just loaded, so ditch it
-        return nullptr;
-    }
-
 
     create_sandbox(L);
     lua_pushvalue(L, -1); // duplicate environment for reference below
@@ -209,7 +261,6 @@ lua_scripts::script_info *lua_scripts::load_script(lua_State *L, char *filename)
 
     update_stats(filename, loadEnd-loadStart, endMem, loadMem);
 
-    new_script->name = filename;
     new_script->env_ref = luaL_ref(L, LUA_REGISTRYINDEX); // store reference to script's environment
     new_script->run_ref = luaL_ref(L, LUA_REGISTRYINDEX); // store reference to function to run
     new_script->next_run_ms = AP_HAL::millis64() - 1; // force the script to be stale
@@ -227,7 +278,7 @@ lua_scripts::script_info *lua_scripts::load_script(lua_State *L, char *filename)
         }
     }
 
-    return new_script;
+    return true;
 }
 
 void lua_scripts::create_sandbox(lua_State *L) {
@@ -237,6 +288,11 @@ void lua_scripts::create_sandbox(lua_State *L) {
 #if ENABLE_DEBUG_MODULE
     lua_pushstring(L, "debug");
     luaopen_debug(L);
+    lua_settable(L, -3);
+#endif
+#if AP_SCRIPTING_LUA_COVERAGE_ENABLED
+    lua_pushstring(L, "luacov_stats");
+    lua_getfield(L, LUA_REGISTRYINDEX, LUA_COVERAGE_STATS_KEY);
     lua_settable(L, -3);
 #endif
     lua_pushstring(L, "math");
@@ -288,18 +344,36 @@ void lua_scripts::load_all_scripts_in_dir(lua_State *L, const char *dirname) {
         // FIXME: because chunk name fetching is not working we are allocating and storing an extra string we shouldn't need to
         size_t size = strlen(dirname) + strlen(de->d_name) + 2;
         char * filename = (char *) _heap.allocate(size);
-        if (filename == nullptr) {
+        script_info *script = (script_info *)_heap.allocate(sizeof(script_info));
+        if ((filename == nullptr) || (script == nullptr)) {
+            // unlikely to be out of memory for these, just ignore the script...
+            _heap.deallocate(filename);
+            _heap.deallocate(script);
             continue;
         }
         snprintf(filename, size, "%s/%s", dirname, de->d_name);
 
-        // we have something that looks like a lua file, attempt to load it
-        script_info * script = load_script(L, filename);
-        if (script == nullptr) {
+        // provisionally link the script_info into our list so it will be freed
+        // if there is an uncaught Lua error during loading
+        script->env_ref = LUA_NOREF;
+        script->run_ref = LUA_NOREF;
+        script->crc = 0; // ensure removing it has no effect on the CRC
+        script->name = filename;
+        script->next = scripts;
+        scripts = script;
+
+        // attempt to load the script, may raise Lua error
+        bool success = load_script(L, script);
+        // no Lua error, unlink the script_info so we can handle it properly
+        scripts = script->next;
+        script->next = nullptr;
+
+        if (!success) { // discard if load failed
             _heap.deallocate(filename);
+            _heap.deallocate(script);
             continue;
         }
-        reschedule_script(script);
+        reschedule_script(script); // reschedule if load succeeded
 
 #if HAL_LOGGER_FILE_CONTENTS_ENABLED
         if (!option_is_set(AP_Scripting::DebugOption::SUPPRESS_SCRIPT_LOG)) {
@@ -314,7 +388,11 @@ void lua_scripts::reset_loop_overtime(lua_State *L) {
     overtime = false;
     // reset the hook to clear the counter
     const int32_t vm_steps = MAX(_vm_steps, 1000);
+#if AP_SCRIPTING_LUA_COVERAGE_ENABLED
+    lua_sethook(L, hook, LUA_MASKCOUNT | LUA_MASKLINE, vm_steps);
+#else
     lua_sethook(L, hook, LUA_MASKCOUNT, vm_steps);
+#endif
 }
 
 void lua_scripts::run_next_script(lua_State *L) {
@@ -377,9 +455,10 @@ void lua_scripts::run_next_script(lua_State *L) {
                     // types match the expectations, go ahead and reschedule
                     script->next_run_ms = start_time_ms + (uint64_t)luaL_checknumber(L, -1);
                     lua_pop(L, 1);
-                    int old_ref = script->run_ref;
+                    luaL_unref(L, LUA_REGISTRYINDEX, script->run_ref);
+                    // cannot cause error as we just made a free ref slot above
+                    // so there won't be any need to allocate more
                     script->run_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-                    luaL_unref(L, LUA_REGISTRYINDEX, old_ref);
                     reschedule_script(script);
                     break;
                 }
@@ -421,7 +500,7 @@ void lua_scripts::remove_script(lua_State *L, script_info *script) {
     }
     
     if (L != nullptr) {
-        // state could be null if we are force killing all scripts
+        // state will be nullptr when we are tearing down
         luaL_unref(L, LUA_REGISTRYINDEX, script->env_ref);
         luaL_unref(L, LUA_REGISTRYINDEX, script->run_ref);
     }
@@ -472,42 +551,51 @@ void *lua_scripts::alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
 }
 
 void lua_scripts::run(void) {
-    bool succeeded_initial_load = false;
-
     if (!_heap.available()) {
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Lua: Unable to allocate a heap");
         return;
     }
 
-    // panic should be hooked first
-    if (setjmp(panic_jmp)) {
-        if (!succeeded_initial_load) {
-            return;
-        }
-        if (lua_state != nullptr) {
-            lua_close(lua_state); // shutdown the old state
-        }
-        // remove all the old scheduled scripts
-        for (script_info *script = scripts; script != nullptr; script = scripts) {
-            remove_script(nullptr, script);
-        }
-        scripts = nullptr;
-        overtime = false;
-    }
-
-    lua_state = lua_newstate(alloc, NULL);
-    lua_State *L = lua_state;
+    lua_State *L = lua_newstate(alloc, NULL);
     if (L == nullptr) {
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Lua: Couldn't allocate a lua state");
         return;
     }
+    // initialize the state with a pointer to us for ls_* callback trampolines
+    // (see ls_object_from_state)
+    *static_cast<lua_scripts**>(lua_getextraspace(L)) = this;
 
-#ifndef HAL_CONSOLE_DISABLED
-    const int inital_mem = lua_gc(L, LUA_GCCOUNT, 0) * 1024 + lua_gc(L, LUA_GCCOUNTB, 0);
-#endif
+    // call main engine function in protected mode now that Lua itself is ready.
+    // this catches any errors raised by the code between here and Lua scripts.
+    // our current function must not use any Lua API which can raise an error!
+    lua_pushcfunction(L, &ls_run_engine);
+    if (lua_pcall(L, 0, 0, 0) != LUA_OK) { // no args, returns, or msg handler
+        set_and_print_new_error_message(MAV_SEVERITY_CRITICAL,
+            "Engine Error: %s", get_error_object_message(L));
+    }
+    // we are now finished with Lua, tear everything down
 
-    lua_atpanic(L, atpanic);
-    load_generated_bindings(L);
+    lua_close(L); // shut down the state
+    L = nullptr;
+
+    while (scripts != nullptr) { // remove all scripts from the engine list
+        remove_script(nullptr, scripts);
+    }
+
+    // free error message
+    error_msg_buf_sem.take_blocking();
+    if (error_msg_buf != nullptr) {
+        _heap.deallocate(error_msg_buf);
+        error_msg_buf = nullptr;
+    }
+    error_msg_buf_sem.give();
+
+    // heap is now empty
+}
+
+int lua_scripts::run_engine(lua_State *L) {
+    // run our scripting engine now that the Lua state is initialized. we are in
+    // Lua protected mode and can safely call functions that may raise errors.
 
     // set up string metatable. we set up one for all scripts that no script has
     // access to, as it's impossible to set up one per-script and we don't want
@@ -519,10 +607,15 @@ void lua_scripts::run(void) {
     lua_setmetatable(L, -2);  /* set table as metatable for strings */
     lua_pop(L, 1);  /* pop dummy string */
 
+#if AP_SCRIPTING_LUA_COVERAGE_ENABLED
+    // line coverage stats, filled in by the hook for every script
+    lua_newtable(L);
+    lua_setfield(L, LUA_REGISTRYINDEX, LUA_COVERAGE_STATS_KEY);
+#endif
+
     if (option_is_set(AP_Scripting::DebugOption::RUNTIME_MSG)) {
         const int loaded_mem = lua_gc(L, LUA_GCCOUNT, 0) * 1024 + lua_gc(L, LUA_GCCOUNTB, 0);
-        GCS_SEND_TEXT(MAV_SEVERITY_DEBUG, "Lua: State memory usage: %i + %i\n",
-            inital_mem, loaded_mem - inital_mem);
+        GCS_SEND_TEXT(MAV_SEVERITY_DEBUG, "Lua: State memory usage: %i\n", loaded_mem);
     }
 
     // Scan the filesystem in an appropriate manner and autostart scripts
@@ -542,10 +635,6 @@ void lua_scripts::run(void) {
     if (!loaded) {
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Lua: All directory's disabled see SCR_DIR_DISABLE");
     }
-
-#ifndef __clang_analyzer__
-    succeeded_initial_load = true;
-#endif // __clang_analyzer__
 
     uint32_t expansion_size = 0;
 
@@ -569,9 +658,18 @@ void lua_scripts::run(void) {
 #endif // defined(AP_SCRIPTING_CHECKS) && AP_SCRIPTING_CHECKS >= 1
 
             // compute delay time
-            uint64_t now_ms = AP_HAL::millis64();
+            const uint64_t now_ms = AP_HAL::millis64();
             if (now_ms < scripts->next_run_ms) {
-                hal.scheduler->delay(scripts->next_run_ms - now_ms);
+                const uint32_t delay_ms = scripts->next_run_ms - now_ms;
+                if (delay_ms > UINT16_MAX) {
+                    // The delay method takes a uint16, so any longer delays must be done in sections (>65.535s)
+                    hal.scheduler->delay(UINT16_MAX);
+
+                    // Restart loop, this means delay is re-calculated to make up for any drift
+                    // This also means `should_run` is re-checked allowing a possible stop or restart
+                    continue;
+                }
+                hal.scheduler->delay(delay_ms);
             }
 
             if (option_is_set(AP_Scripting::DebugOption::RUNTIME_MSG)) {
@@ -636,22 +734,7 @@ void lua_scripts::run(void) {
         }
     }
 
-    // make sure all scripts have been removed
-    while (scripts != nullptr) {
-        remove_script(lua_state, scripts);
-    }
-
-    if (lua_state != nullptr) {
-        lua_close(lua_state); // shutdown the old state
-        lua_state = nullptr;
-    }
-
-    error_msg_buf_sem.take_blocking();
-    if (error_msg_buf != nullptr) {
-        _heap.deallocate(error_msg_buf);
-        error_msg_buf = nullptr;
-    }
-    error_msg_buf_sem.give();
+    return 0; // no results
 }
 
 // Return the file checksums of running and loaded scripts
@@ -667,4 +750,4 @@ uint32_t lua_scripts::get_running_checksum()
     return running_checksum;
 }
 
-#endif  // AP_SCRIPTING_ENABLED
+#endif  // AP_SCRIPTING_LUA_ENABLED

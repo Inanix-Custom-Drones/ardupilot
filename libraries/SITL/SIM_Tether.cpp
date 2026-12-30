@@ -57,7 +57,7 @@ const AP_Param::GroupInfo TetherSim::var_info[] = {
     // @Param: SYSID
     // @DisplayName: Tether Simulation MAVLink System ID
     // @Description: MAVLink system ID for the tether simulation, used to distinguish it from other systems on the network
-    // @Range: 0 255
+    // @Range: 0 4294967295
     // @User: Advanced
     AP_GROUPINFO("SYSID",   4, TetherSim,  sys_id, 2),
 
@@ -175,7 +175,7 @@ void TetherSim::send_report(void)
 
         mavlink_message_t msg;
         mavlink_msg_heartbeat_encode_status(
-            sys_id.get(),
+            sys_id,
             component_id,
             &mav_status,
             &msg,
@@ -282,8 +282,6 @@ void TetherSim::update_tether_force(const Location& veh_pos, float dt)
         // Direction of force is along the tether, pulling toward the anchor
         veh_forces_teth = tether_vector.normalized() * penalty_force_magnitude;
 
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Tether: Exceeded maximum length.");
-
         prev_stretch = stretch;
 
     } else if (tether_stuck) {
@@ -299,8 +297,6 @@ void TetherSim::update_tether_force(const Location& veh_pos, float dt)
 
         // Direction of force is directly along the tether, towards the tether anchor point
         veh_forces_teth = tether_vector.normalized() * penalty_force_magnitude;
-
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Tether: Stuck.");
 
         prev_stretch = stretch;
 

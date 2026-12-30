@@ -77,7 +77,7 @@ public:
     void write_log();
 
     AP_Int8 enable;
-    AP_Int16 tilt_mask;
+    AP_UInt16 tilt_mask;
     AP_Int16 max_rate_up_dps;
     AP_Int16 max_rate_down_dps;
     AP_Int8  max_angle_deg;
@@ -147,6 +147,9 @@ public:
     bool show_vtol_view() const override;
 
     bool use_multirotor_control_in_fwd_transition() const override;
+
+    // Return true if forward throttle should be allowed for position control, see Q_FWD_THR_USE
+    virtual bool allow_vfwd() const override;
 
 private:
 

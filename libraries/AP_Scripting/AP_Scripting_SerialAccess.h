@@ -13,6 +13,7 @@ public:
     AP_Scripting_SerialAccess() {}
 
     void begin(uint32_t baud);
+    void begin();
 
     void configure_parity(uint8_t parity);
     void set_stop_bits(uint8_t stop_bits);
@@ -29,7 +30,7 @@ public:
     void set_flow_control(enum AP_HAL::UARTDriver::flow_control fcs);
 
     AP_HAL::UARTDriver *stream;
-#if AP_SCRIPTING_ENABLED
+#if AP_SCRIPTING_LUA_ENABLED
 #if AP_SCRIPTING_SERIALDEVICE_ENABLED
     bool is_device_port;
 #endif

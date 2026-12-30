@@ -18,6 +18,7 @@
 #if AP_TEMPERATURE_SENSOR_ANALOG_ENABLED
 
 #include "AP_TemperatureSensor_Analog.h"
+#include <AP_HAL/Device.h>
 
 
 extern const AP_HAL::HAL &hal;
@@ -28,6 +29,7 @@ const AP_Param::GroupInfo AP_TemperatureSensor_Analog::var_info[] = {
     // @DisplayName: Temperature sensor analog voltage sensing pin
     // @Description: Sets the analog input pin that should be used for temprature monitoring. Values for some autopilots are given as examples. Search wiki for "Analog pins".
     // @Values: -1:Disabled, 2:Pixhawk/Pixracer/Navio2/Pixhawk2_PM1, 5:Navigator, 13:Pixhawk2_PM2/CubeOrange_PM2, 14:CubeOrange, 16:Durandal, 100:PX4-v1
+    // @Range: -1 127
     // @User: Standard
     AP_GROUPINFO("PIN", 1, AP_TemperatureSensor_Analog, _pin, -1),
 
@@ -79,10 +81,22 @@ AP_TemperatureSensor_Analog::AP_TemperatureSensor_Analog(AP_TemperatureSensor &f
 // Update function called at 5Hz
 void AP_TemperatureSensor_Analog::update()
 {
-    if ((_analog_source == nullptr) || !_analog_source->set_pin(_pin)) {
+    // _pin < 0 is checked explicitly as some HALs accept any pin in set_pin()
+    if ((_analog_source == nullptr) || (_pin < 0) || !_analog_source->set_pin(_pin)) {
         // Invalid pln
+        set_bus_id(0);
         return;
     }
+
+    // there is no bus to probe, so the pin is the closest thing we have to a
+    // unique address for this instance. Updated on every call, as the reading
+    // follows TEMPn_PIN changes without a reboot
+    set_bus_id(AP_HAL::Device::make_bus_id(
+        AP_HAL::Device::BUS_TYPE_UNKNOWN,
+        0,
+        uint8_t(_pin),
+        uint8_t(AP_TemperatureSensor_Params::Type::ANALOG)
+    ));
 
     // Use ratiometric voltage, measured voltage is relative to supply
     const float voltage = _analog_source->voltage_average_ratiometric();

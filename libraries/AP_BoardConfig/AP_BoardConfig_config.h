@@ -4,7 +4,7 @@
 #include <AP_Filesystem/AP_Filesystem_config.h>
 
 #ifndef AP_FEATURE_BOARD_DETECT
-#if defined(HAL_CHIBIOS_ARCH_FMUV3) || defined(HAL_CHIBIOS_ARCH_FMUV5) || defined(HAL_CHIBIOS_ARCH_MINDPXV2)
+#if defined(HAL_CHIBIOS_ARCH_FMUV3)
 #define AP_FEATURE_BOARD_DETECT 1
 #else
 #define AP_FEATURE_BOARD_DETECT 0
@@ -21,15 +21,6 @@
 
 #ifndef HAL_WATCHDOG_ENABLED_DEFAULT
 #define HAL_WATCHDOG_ENABLED_DEFAULT false
-#endif
-
-#if HAL_HAVE_IMU_HEATER
-#ifndef HAL_IMUHEAT_P_DEFAULT
-#define HAL_IMUHEAT_P_DEFAULT 200
-#endif
-#ifndef HAL_IMUHEAT_I_DEFAULT
-#define HAL_IMUHEAT_I_DEFAULT 0.3
-#endif
 #endif
 
 #ifndef AP_SDCARD_STORAGE_ENABLED

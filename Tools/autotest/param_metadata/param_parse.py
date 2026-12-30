@@ -8,19 +8,29 @@
 '''
 
 import copy
+import lzma
 import os
 import re
+import shutil
 import sys
+
 from argparse import ArgumentParser
 
-from param import (Library, Parameter, Vehicle, known_group_fields,
-                   known_param_fields, required_param_fields, required_library_param_fields, known_units)
 from htmlemit import HtmlEmit
 from rstemit import RSTEmit
 from rstlatexpdfemit import RSTLATEXPDFEmit
 from xmlemit import XmlEmit
-from mdemit import MDEmit
+
 from jsonemit import JSONEmit
+from mdemit import MDEmit
+from param import Library
+from param import Parameter
+from param import Vehicle
+from param import known_group_fields
+from param import known_param_fields
+from param import known_units
+from param import required_library_param_fields
+from param import required_param_fields
 
 parser = ArgumentParser(description="Parse ArduPilot parameters.")
 parser.add_argument("-v", "--verbose", dest='verbose', action='store_true', default=False, help="show debugging output")
@@ -30,12 +40,35 @@ parser.add_argument("--no-emit",
                     action='store_false',
                     default=True,
                     help="don't emit parameter documentation, just validate")
+parser.add_argument("--legacy-params",
+                    dest='emit_legacy_params',
+                    action='store_true',
+                    default=None,
+                    help="include legacy parameters in output (default depends on format)")
+parser.add_argument("--no-legacy-params",
+                    dest='emit_legacy_params',
+                    action='store_false',
+                    default=None,
+                    help="don't include legacy parameters in output (default depends on format)")
 parser.add_argument("--format",
                     dest='output_format',
                     action='store',
                     default='all',
                     choices=['all', 'html', 'rst', 'rstlatexpdf', 'wiki', 'xml', 'json', 'edn', 'md'],
                     help="what output format to use")
+parser.add_argument("--git-sha",
+                    dest='git_sha',
+                    default=None,
+                    help="git SHA of the firmware build (optional, included in output metadata)")
+parser.add_argument("--git-tag",
+                    dest='git_tag',
+                    default=None,
+                    help="git tag of the firmware build (optional, included in output metadata when a tag exists)")
+parser.add_argument("--compress",
+                    dest='compress',
+                    action='store_true',
+                    default=False,
+                    help="compress output files using xz (maximum compression) producing <file>.xz alongside the original")
 
 args = parser.parse_args()
 
@@ -49,7 +82,7 @@ prog_param_fields = re.compile(r"[ \t]*// @(\w+): ?([^\r\n]*)")
 # match e.g @Value{Copter}: 0=Volcano, 1=Peppermint
 prog_param_tagged_fields = re.compile(r"[ \t]*// @(\w+){([^}]+)}: ([^\r\n]*)")
 
-prog_groups = re.compile(r"@Group: *(\w+).*((?:\n[ \t]*// @(Path): (\S+))+)", re.MULTILINE)
+prog_groups = re.compile(r"@Group: *(\w*).*((?:\n[ \t]*// @(Path): (\S+))+)", re.MULTILINE)
 
 apm_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../../')
 
@@ -253,6 +286,7 @@ def applicable_to_vehicle(vehicle: str, vehicle_list: list) -> bool:
 def process_library(vehicle, library, pathprefix=None):
     '''process one library'''
     paths = library.Path.split(',')
+    processed_group_paths = set()  # tracks (group_name, path) tuples across all files
     for path in paths:
         path = path.strip()
         global current_file
@@ -394,7 +428,7 @@ def process_library(vehicle, library, pathprefix=None):
         group_matches = prog_groups.findall(p_text)
         debug("Found %u groups" % len(group_matches))
         debug(group_matches)
-        done_groups = dict()
+        done_groups = dict()  # per-file: handles same group declared twice in same file
         for group_match in group_matches:
             group = group_match[0].strip()
             debug("Group: %s" % group)
@@ -418,13 +452,26 @@ def process_library(vehicle, library, pathprefix=None):
                     setattr(p, field_name, field_value)
                 else:
                     error(f"unknown parameter metadata field '{field_name}'")
-            if not any(lib.name == parsed_l.name for parsed_l in libraries):
+
+            group_path_key = (group, getattr(lib, 'Path', None))
+            if group_path_key in processed_group_paths:
+                # Same group+path already processed in a previous file - skip duplicates
+                debug(f"Skipping duplicate group '{group}' with path '{getattr(lib, 'Path', None)}'")
+                continue
+
+            processed_group_paths.add(group_path_key)
+            if not any(lib.Path == parsed_l.Path for parsed_l in libraries):
                 if do_append:
                     lib.set_name(library.name + lib.name)
                 debug("Group name: %s" % lib.name)
                 process_library(vehicle, lib, os.path.dirname(libraryfname))
                 if do_append:
-                    alllibs.append(lib)
+                    if group == "":
+                        # an unnamed group shares this library's prefix,
+                        # so its parameters belong in this library
+                        library.params.extend(lib.params)
+                    else:
+                        alllibs.append(lib)
 
     current_file = None
 
@@ -439,8 +486,16 @@ for library in libraries:
 
     debug("Processed %u documented parameters" % len(library.params))
 
+
+def natural_sort_key(libname):
+    """Natural sort key used for sorting alphanumeric strings"""
+    # splitting string into parts (numeric , non-numeric)
+    parts = re.split(r'(\d+)', libname)
+    return tuple((int(p) if p.isdigit() else p) for p in parts)
+
+
 # sort libraries by name
-alllibs = sorted(alllibs, key=lambda x: x.name)
+alllibs = sorted(alllibs, key=lambda x: natural_sort_key(x.name))
 
 libraries = alllibs
 
@@ -469,7 +524,7 @@ def clean_param(param):
         param.Values = ",".join(new_valueList)
 
     if hasattr(param, "Vector3Parameter"):
-        delattr(param, "Vector3Parameter")
+        del param.Vector3Parameter
 
 
 def do_copy_values(vehicle_params, libraries, param):
@@ -579,8 +634,15 @@ def validate(param, is_library=False):
         for i in valueList:
             i = i.replace(" ", "")
             values.append(i.partition(":")[0])
+
+        # Make sure all values are numbers
+        for value in values:
+            if not is_number(value):
+                error("Value not number: \"%s\"" % value)
+
         if (len(values) != len(set(values))):
             error("Duplicate values found" + str({x for x in values if values.count(x) > 1}))
+
     # Validate units
     if (hasattr(param, "Units")):
         if (param.__dict__["Units"] != "") and (param.__dict__["Units"] not in known_units):
@@ -590,9 +652,34 @@ def validate(param, is_library=False):
         if param.User.strip() not in ["Standard", "Advanced"]:
             error("unknown user (%s)" % param.User.strip())
 
+    # Validate description
     if (hasattr(param, "Description")):
         if not param.Description or not param.Description.strip():
             error("Empty Description (%s)" % param)
+
+    # Check range and values don't contradict one another
+    if (hasattr(param, "Range") and hasattr(param, "Values")):
+        # Get the min and max of values
+        valueList = param.__dict__["Values"].split(",")
+        values = [float(v.replace(" ", "").partition(":")[0]) for v in valueList]
+        minValue = min(values)
+        maxValue = max(values)
+
+        # Get min and max range
+        rangeValues = param.__dict__["Range"].split(" ")
+        minRange = float(rangeValues[0])
+        maxRange = float(rangeValues[1])
+
+        # Check values are within range
+        if minValue < minRange:
+            error("Range of %f to %f and value of: %f" % (minRange, maxRange, minValue))
+        if maxValue > maxRange:
+            error("Range of %f to %f and value of: %f" % (minRange, maxRange, maxValue))
+
+    # Validate increment
+    if (hasattr(param, "Increment")):
+        if not is_number(param.Increment):
+            error("Increment not number: \"%s\"" % param.Increment)
 
     required_fields = required_param_fields
     if is_library:
@@ -630,7 +717,7 @@ for library in libraries:
             param.path = param.path.rsplit('/')[-1].rsplit('.')[0]
         else:
             # not a duplicate, so delete attribute.
-            delattr(param, "path")
+            del param.path
 
 for library in libraries:
     for param in library.params:
@@ -673,6 +760,16 @@ for emitter_name in all_emitters.keys():
 for emitter_name in emitters_to_use:
     emit = all_emitters[emitter_name]()
 
+    emit.git_sha = args.git_sha
+    emit.git_tag = args.git_tag
+    emit.emit_legacy_params = args.emit_legacy_params
+    if emit.emit_legacy_params is None:
+        if emitter_name in ('rst', 'rstlatexpdf'):
+            # do not emit legacy parameters to the Wiki
+            emit.emit_legacy_params = False
+        else:
+            emit.emit_legacy_params = True
+
     emit.emit(vehicle)
 
     emit.start_libraries()
@@ -700,5 +797,16 @@ for emitter_name in emitters_to_use:
             emit.emit(library)
 
     emit.close()
+
+    if args.compress:
+        fname = emit.output_fname()
+        if fname is None:
+            raise Exception(f"{type(emit).__name__} emitter does not produce output files (output_fname() returned None)")
+        if not os.path.exists(fname):
+            raise Exception(f"Expected output file {fname} was not created by {type(emit).__name__} emitter")
+        xz_fname = fname + '.xz'
+        with open(fname, 'rb') as f_in:
+            with lzma.open(xz_fname, 'wb', preset=9 | lzma.PRESET_EXTREME) as f_out:
+                shutil.copyfileobj(f_in, f_out)
 
 sys.exit(error_count)

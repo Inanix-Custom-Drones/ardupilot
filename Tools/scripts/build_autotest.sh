@@ -36,7 +36,7 @@ lock_file() {
 	    }
             return 1
         fi
-        /bin/rm -f "$lck"
+        rm -f "$lck"
         echo "$$" > "$lck"
         return 0
 }
@@ -84,7 +84,7 @@ python3 -m pip install --user .
 popd
 
 githash=$(cd APM && git rev-parse HEAD)
-hdate=$(date +"%Y-%m-%d-%H:%m")
+hdate=$(date +"%Y-%m-%d-%H:%M")
 
 pushd $ARDUPILOT_ROOT
 Tools/scripts/build_parameters.sh

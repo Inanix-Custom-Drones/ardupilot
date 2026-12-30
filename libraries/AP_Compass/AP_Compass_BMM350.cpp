@@ -18,8 +18,6 @@
 
 #include <AP_HAL/AP_HAL.h>
 
-#include <utility>
-
 #include <AP_HAL/utility/sparse-endian.h>
 #include <AP_Math/AP_Math.h>
 
@@ -107,14 +105,11 @@
 
 extern const AP_HAL::HAL &hal;
 
-AP_Compass_Backend *AP_Compass_BMM350::probe(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+AP_Compass_Backend *AP_Compass_BMM350::probe(AP_HAL::Device &dev,
                                               bool force_external,
                                               enum Rotation rotation)
 {
-    if (!dev) {
-        return nullptr;
-    }
-    AP_Compass_BMM350 *sensor = NEW_NOTHROW AP_Compass_BMM350(std::move(dev), force_external, rotation);
+    AP_Compass_BMM350 *sensor = NEW_NOTHROW AP_Compass_BMM350(dev, force_external, rotation);
     if (!sensor || !sensor->init()) {
         delete sensor;
         return nullptr;
@@ -123,10 +118,10 @@ AP_Compass_Backend *AP_Compass_BMM350::probe(AP_HAL::OwnPtr<AP_HAL::Device> dev,
     return sensor;
 }
 
-AP_Compass_BMM350::AP_Compass_BMM350(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+AP_Compass_BMM350::AP_Compass_BMM350(AP_HAL::Device &dev,
                                        bool force_external,
                                        enum Rotation rotation)
-    : _dev(std::move(dev))
+    : _dev(&dev)
     , _force_external(force_external)
     , _rotation(rotation)
 {
@@ -452,13 +447,7 @@ void AP_Compass_BMM350::timer()
     float magx = (float)magx_raw * BMM350_XY_SCALE;
     float magy = (float)magy_raw * BMM350_XY_SCALE;
     float magz = (float)magz_raw * BMM350_Z_SCALE;
-    float temp = (float)temp_raw * BMM350_TEMP_SCALE;
-
-    if (temp > 0.0f) {
-        temp -= 25.49f;
-    } else if (temp < 0.0f) {
-        temp += 25.49f;
-    }
+    float temp = ((float)temp_raw * BMM350_TEMP_SCALE) - 25.49f;
 
     // Apply compensation
     temp = ((1 + _mag_comp.sensit_coef.temp) * temp) + _mag_comp.offset_coef.temp;
@@ -481,11 +470,6 @@ void AP_Compass_BMM350::timer()
     // Store in field vector and convert uT to milligauss
     Vector3f field { cr_ax_comp_x * 10.0f, cr_ax_comp_y * 10.0f, cr_ax_comp_z * 10.0f };
     accumulate_sample(field);
-}
-
-void AP_Compass_BMM350::read()
-{
-    drain_accumulated_samples();
 }
 
 #endif  // AP_COMPASS_BMM350_ENABLED

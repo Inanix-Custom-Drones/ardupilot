@@ -35,10 +35,7 @@
 
 
 AP_RCProtocol_Backend::AP_RCProtocol_Backend(AP_RCProtocol &_frontend) :
-    frontend(_frontend),
-    rc_input_count(0),
-    last_rc_input_count(0),
-    _num_channels(0)
+    frontend(_frontend)
 {}
 
 bool AP_RCProtocol_Backend::new_input()
@@ -146,11 +143,7 @@ void AP_RCProtocol_Backend::configure_vtx(uint8_t band, uint8_t channel, uint8_t
     }
     // VTX Channel (0-7)
     vtx.set_configured_channel(channel);
-    if (pitmode) {
-        vtx.set_configured_options(vtx.get_options() | uint8_t(AP_VideoTX::VideoOptions::VTX_PITMODE));
-    } else {
-        vtx.set_configured_options(vtx.get_options() & ~uint8_t(AP_VideoTX::VideoOptions::VTX_PITMODE));
-    }
+    vtx.set_option_enabled(AP_VideoTX::VideoOptions::VTX_PITMODE, pitmode);
 
     switch (power) {
     case VTX_POWER_1MW_14MW:

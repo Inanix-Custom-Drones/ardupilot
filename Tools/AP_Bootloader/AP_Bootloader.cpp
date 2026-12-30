@@ -60,6 +60,11 @@ struct boardinfo board_info = {
 
 #if EXT_FLASH_SIZE_MB
 AP_FlashIface_JEDEC ext_flash;
+
+bool ext_flash_read(uint32_t offset, uint8_t *data, uint32_t size)
+{
+    return ext_flash.read(offset + EXT_FLASH_RESERVE_START_KB * 1024U, data, size);
+}
 #endif
 
 #if AP_BOOTLOADER_NETWORK_ENABLED
@@ -100,7 +105,15 @@ int main(void)
 #endif
 
 #if AP_BOOTLOADER_NETWORK_ENABLED
-    network.save_comms_ip();
+    network.restore_comms_ip();
+#endif
+
+#if EXT_FLASH_SIZE_MB
+    while (!ext_flash.init()) {
+        // keep trying until we get it working
+        // there's no future without it
+        chThdSleep(chTimeMS2I(20));
+    }
 #endif
 
 #if AP_FASTBOOT_ENABLED
@@ -134,6 +147,14 @@ int main(void)
         try_boot = false;
         led_set(LED_BAD_FW);
     }
+#ifndef BOOTLOADER_DEV_LIST
+    else if (timeout == HAL_BOOTLOADER_TIMEOUT) {
+        // fast boot for good firmware if we haven't been told to stay
+        // in bootloader
+        try_boot = true;
+        timeout = 1000;
+    }
+#endif   // ifndef(BOOTLOADER_DEV_LIST)
 #if AP_BOOTLOADER_NETWORK_ENABLED
     if (ok == check_fw_result_t::CHECK_FW_OK) {
         const auto *app_descriptor = get_app_descriptor();
@@ -147,14 +168,7 @@ int main(void)
     }
 #endif
 #endif  // AP_CHECK_FIRMWARE_ENABLED
-#ifndef BOOTLOADER_DEV_LIST
-    else if (timeout == HAL_BOOTLOADER_TIMEOUT) {
-        // fast boot for good firmware if we haven't been told to stay
-        // in bootloader
-        try_boot = true;
-        timeout = 1000;
-    }
-#endif
+
     if (was_watchdog && m != RTC_BOOT_FWOK) {
         // we've had a watchdog within 30s of booting main CAN
         // firmware. We will stay in bootloader to allow the user to
@@ -192,14 +206,6 @@ int main(void)
     if (palReadLine(HAL_GPIO_PIN_STAY_IN_BOOTLOADER) == HAL_STAY_IN_BOOTLOADER_VALUE) {
         try_boot = false;
         timeout = 0;
-    }
-#endif
-
-#if EXT_FLASH_SIZE_MB
-    while (!ext_flash.init()) {
-        // keep trying until we get it working
-        // there's no future without it
-        chThdSleep(chTimeMS2I(20));
     }
 #endif
 

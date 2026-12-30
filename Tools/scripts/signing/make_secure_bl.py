@@ -12,7 +12,7 @@ import base64
 
 # get command line arguments
 from argparse import ArgumentParser
-parser = ArgumentParser(description='make_secure_bl')
+parser = ArgumentParser(description='This program is used to apply signing keys to a signed bootloader.')
 parser.add_argument("--omit-ardupilot-keys", action='store_true', default=False, help="omit ArduPilot signing keys")
 parser.add_argument("bootloader", type=str, default=None, help="bootloader")
 parser.add_argument("keys", nargs='*', type=str, default=[], help="keys")
@@ -31,7 +31,6 @@ if offset == -1:
 
 offset += 8
 desc = b''
-desc_len = 0
 
 keys = []
 
@@ -68,6 +67,6 @@ for kfile in keys:
         print("Bad key length %u in %s" % (len(key), kfile))
         sys.exit(1)
     desc += key
-    desc_len += key_len
-img = img[:offset] + desc + img[offset+desc_len:]
-open(sys.argv[1], 'wb').write(img)
+desc += bytes((max_keys-len(keys))*key_len)
+img = img[:offset] + desc + img[offset+max_keys*key_len:]
+open(args.bootloader, 'wb').write(img)

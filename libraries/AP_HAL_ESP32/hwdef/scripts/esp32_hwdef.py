@@ -7,10 +7,9 @@ AP_FLAKE8_CLEAN
 '''
 
 import argparse
-import shlex
+import os
 import re
 import sys
-import os
 
 from dataclasses import dataclass
 
@@ -20,8 +19,8 @@ import hwdef  # noqa:E402
 
 class ESP32HWDef(hwdef.HWDef):
 
-    def __init__(self, quiet=False, outdir=None, hwdef=[]):
-        super(ESP32HWDef, self).__init__(quiet=quiet, outdir=outdir, hwdef=hwdef)
+    def __init__(self, **kwargs):
+        super(ESP32HWDef, self).__init__(**kwargs)
         # lists of ESP32_SPIBUS buses and ESP32_SPIDEV devices
         self.esp32_spibus = []
         self.esp32_spidev = []
@@ -62,7 +61,7 @@ class ESP32HWDef(hwdef.HWDef):
         self.all_lines.append(line)
         self.alllines.append(line)
 
-        a = shlex.split(line, posix=False)
+        a = self.split_line(line, posix=False)
         if a[0] == 'ESP32_I2CBUS':
             self.process_line_esp32_i2cbus(line, depth, a)
 
@@ -83,7 +82,7 @@ class ESP32HWDef(hwdef.HWDef):
         if a[0] == 'ESP32_SDSPI':
             self.process_line_esp32_sdspi(line, depth, a)
 
-        super(ESP32HWDef, self).process_line(line, depth)
+        super(ESP32HWDef, self).process_line(line, depth, a)
 
     # ESP32_I2CBUS support:
     def process_line_esp32_i2cbus(self, line, depth, a):
@@ -93,10 +92,10 @@ class ESP32HWDef(hwdef.HWDef):
         '''write I2C bus table'''
         buslist = []
         for bus in self.esp32_i2cbus:
-            if len(bus) != 5:
-                self.error(f"Badly formed ESP32_I2CBUS line {bus} {len(bus)=}")
-            (port, sda, scl, speed, internal) = bus
-            buslist.append(f"{{ .port={port}, .sda={sda}, .scl={scl}, .speed={speed}, .internal={internal} }}")
+            if len(bus) != 6:
+                self.error(f"Badly formed ESP32_I2CBUS line {bus} {len(bus)=} want=6")
+            (port, sda, scl, speed, internal, soft) = bus
+            buslist.append(f"{{ .port={port}, .sda={sda}, .scl={scl}, .speed={speed}, .internal={internal}, .soft={soft} }}")
 
         self.write_device_table(f, "i2c buses", "HAL_ESP32_I2C_BUSES", buslist)
 

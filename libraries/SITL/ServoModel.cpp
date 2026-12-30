@@ -95,7 +95,7 @@ float ServoModel::apply_filter(float v, float dt)
     // apply slew limit
     if (sitl->servo.servo_speed > 0) {
         // assume SIM_SERVO_SPEED is time for 60 degrees
-        float time_per_degree = sitl->servo.servo_speed / 60.0;
+        const auto time_per_degree = sitl->servo.servo_speed / 60.0;
         float proportion_per_second = 1.0 / (angle_deg * time_per_degree);
         delta_max = proportion_per_second * dt;
         v = constrain_float(v, last_v-delta_max, last_v+delta_max);
@@ -122,6 +122,12 @@ float ServoModel::filter_angle(uint16_t pwm, float dt)
 {
     const float v = (pwm - 0.5*(pwm_max+pwm_min))/(0.5*float(pwm_max - pwm_min));
     return apply_filter(v, dt);
+}
+
+// return pwm required for current angle
+float ServoModel::angle_pwm() const
+{
+    return angle() * (0.5*float(pwm_max - pwm_min)) + 0.5*(pwm_max+pwm_min);
 }
 
 void ServoModel::set_pwm_range(uint16_t _pwm_min, uint16_t _pwm_max)

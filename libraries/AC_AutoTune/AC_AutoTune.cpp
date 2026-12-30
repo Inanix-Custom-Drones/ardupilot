@@ -10,17 +10,18 @@
 #include <GCS_MAVLink/GCS.h>
 #include <AP_Vehicle/AP_Vehicle_Type.h>
 
-#define AUTOTUNE_PILOT_OVERRIDE_TIMEOUT_MS  500         // restart tuning if pilot has left sticks in middle for 2 seconds
+#define AUTOTUNE_PILOT_OVERRIDE_TIMEOUT_MS  500         // restart tuning if pilot has left sticks in middle for 0.5 seconds
 #if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
- # define AUTOTUNE_LEVEL_ANGLE_CD           500         // angle which qualifies as level (Plane uses more relaxed 5deg)
- # define AUTOTUNE_LEVEL_RATE_RP_CD         1000        // rate which qualifies as level for roll and pitch (Plane uses more relaxed 10deg/sec)
+ # define AUTOTUNE_LEVEL_ANGLE_RAD          radians(5.0)    // angle which qualifies as level (Plane uses more relaxed 5deg)
+ # define AUTOTUNE_LEVEL_RATE_RP_RADS       radians(10.0)   // rate which qualifies as level for roll and pitch (Plane uses more relaxed 10deg/sec)
 #else
- # define AUTOTUNE_LEVEL_ANGLE_CD           250         // angle which qualifies as level
- # define AUTOTUNE_LEVEL_RATE_RP_CD         500         // rate which qualifies as level for roll and pitch
+ # define AUTOTUNE_LEVEL_ANGLE_RAD          radians(2.5)    // angle which qualifies as level
+ # define AUTOTUNE_LEVEL_RATE_RP_RADS       radians(5.0)    // rate which qualifies as level for roll and pitch
 #endif
-#define AUTOTUNE_LEVEL_RATE_Y_CD            750         // rate which qualifies as level for yaw
+#define AUTOTUNE_LEVEL_RATE_Y_RADS          radians(7.5)    // rate which qualifies as level for yaw
 #define AUTOTUNE_REQUIRED_LEVEL_TIME_MS     250         // time we require the aircraft to be level before starting next test
-#define AUTOTUNE_LEVEL_TIMEOUT_MS           2000        // time out for level
+#define AUTOTUNE_LEVEL_TIMEOUT_MS           2000        // level threshold relaxes over 2x this, level fails after 3x this
+#define AUTOTUNE_LEVEL_DEFER_MAX_MS         20000       // longest a yaw slew may postpone the level time out
 #define AUTOTUNE_LEVEL_WARNING_INTERVAL_MS  5000        // level failure warning messages sent at this interval to users
 
 AC_AutoTune::AC_AutoTune()
@@ -68,6 +69,7 @@ bool AC_AutoTune::init_internals(bool _use_poshold,
         step = Step::WAITING_FOR_LEVEL;
         step_start_time_ms = now_ms;
         level_start_time_ms = now_ms;
+        level_wait_start_ms = now_ms;
         // Reload gains with low I-term and restart logging
         LOGGER_WRITE_EVENT(LogEvent::AUTOTUNE_RESTART);
         update_gcs(AUTOTUNE_MESSAGE_STARTED);
@@ -153,7 +155,7 @@ bool AC_AutoTune::init_position_controller(void)
     init_z_limits();
 
     // initialise the vertical position controller
-    pos_control->init_U_controller();
+    pos_control->D_init_controller();
 
     return true;
 }
@@ -236,7 +238,7 @@ void AC_AutoTune::run()
     if (!motors->armed() || !motors->get_interlock()) {
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::GROUND_IDLE);
         attitude_control->set_throttle_out(0.0f, true, 0.0f);
-        pos_control->relax_U_controller(0.0f);
+        pos_control->D_relax_controller(0.0f);
         return;
     }
 
@@ -244,7 +246,7 @@ void AC_AutoTune::run()
     get_pilot_desired_rp_yrate_rad(desired_roll_rad, desired_pitch_rad, desired_yaw_rate_rads);
 
     // Get pilot's desired climb rate
-    const float target_climb_rate_cms = get_pilot_desired_climb_rate_cms();
+    const float target_climb_rate_ms = get_desired_climb_rate_ms();
 
     const bool zero_rp_input = is_zero(desired_roll_rad) && is_zero(desired_pitch_rad);
     if (zero_rp_input) {
@@ -257,7 +259,7 @@ void AC_AutoTune::run()
     switch (mode) {
     case TuneMode::TUNING:
         // Detect pilot override
-        if (!zero_rp_input || !is_zero(desired_yaw_rate_rads) || !is_zero(target_climb_rate_cms)) {
+        if (!zero_rp_input || !is_zero(desired_yaw_rate_rads) || !is_zero(target_climb_rate_ms)) {
             if (!pilot_override) {
                 pilot_override = true;
                 // Restore original gains while pilot is in control
@@ -275,6 +277,7 @@ void AC_AutoTune::run()
                 step = Step::WAITING_FOR_LEVEL;
                 step_start_time_ms = now_ms;
                 level_start_time_ms = now_ms;
+                level_wait_start_ms = now_ms;
                 // TODO: Consider using our current target.
                 desired_yaw_rad = ahrs_view->get_yaw_rad(); // Reset yaw reference
             }
@@ -319,15 +322,40 @@ void AC_AutoTune::run()
     motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
 
     // Update vertical position controller with pilot climb rate input
-    pos_control->set_pos_target_U_from_climb_rate_m(target_climb_rate_cms * 0.01);
-    pos_control->update_U_controller();
+    pos_control->D_set_pos_target_from_climb_rate_ms(target_climb_rate_ms);
+    pos_control->D_update_controller();
 }
 
 // return true if vehicle is close to level
 bool AC_AutoTune::currently_level()
 {
-    // abort AutoTune if we pass 2 * AUTOTUNE_LEVEL_TIMEOUT_MS
+    // abort AutoTune if we pass 3 * AUTOTUNE_LEVEL_TIMEOUT_MS
     const uint32_t now_ms = AP_HAL::millis();
+    // bound the deferrals below: a yaw target which never settles must
+    // not postpone the abort forever
+    const bool may_defer_timeout = now_ms - level_wait_start_ms < AUTOTUNE_LEVEL_DEFER_MAX_MS;
+    if (may_defer_timeout && fabsf(attitude_control->get_rate_ef_target_rads().z) > 0.5 * attitude_control->get_slew_yaw_max_rads()) {
+        // reset if the target yaw rate is above half the slew rate
+        level_start_time_ms = now_ms;
+    }
+    if (may_defer_timeout && fabsf(wrap_PI(attitude_control->get_att_target_euler_rad().z - desired_yaw_rad)) > AUTOTUNE_LEVEL_ANGLE_RAD) {
+        // the vehicle cannot be at the desired yaw before the target it
+        // is slewing towards arrives there; the rate check above does
+        // not cover a shaped re-point's slow tails
+        level_start_time_ms = now_ms;
+        last_yaw_slew_ms = now_ms;
+    }
+    // the airframe lags its target, so a re-point overshoots desired
+    // yaw and swings back: allow the time to arrest a full-rate yaw
+    // before the timeout starts counting
+    const float yaw_accel_radss = attitude_control->get_accel_yaw_max_radss();
+    if (may_defer_timeout && is_positive(yaw_accel_radss)) {
+        const uint32_t settle_ms = MIN(1000.0 * attitude_control->get_slew_yaw_max_rads() / yaw_accel_radss,
+                                       (float)AUTOTUNE_LEVEL_DEFER_MAX_MS);
+        if (now_ms - last_yaw_slew_ms < settle_ms) {
+            level_start_time_ms = now_ms;
+        }
+    }
     if (now_ms - level_start_time_ms > 3 * AUTOTUNE_LEVEL_TIMEOUT_MS) {
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "AutoTune: Failed to level, please tune manually");
         mode = TuneMode::FAILED;
@@ -335,25 +363,25 @@ bool AC_AutoTune::currently_level()
     }
 
     // slew threshold to ensure sufficient settling time for aircraft unable to obtain small thresholds
-    // relax threshold if we pass AUTOTUNE_LEVEL_TIMEOUT_MS
+    // threshold grows linearly from zero to 2x over 2 * AUTOTUNE_LEVEL_TIMEOUT_MS
     const float threshold_mul = constrain_float((float)(now_ms - level_start_time_ms) / (float)AUTOTUNE_LEVEL_TIMEOUT_MS, 0.0, 2.0);
 
-    if (fabsf(ahrs_view->get_roll_rad() - desired_roll_rad) > threshold_mul * cd_to_rad(AUTOTUNE_LEVEL_ANGLE_CD)) {
+    if (fabsf(ahrs_view->get_roll_rad() - desired_roll_rad) > threshold_mul * AUTOTUNE_LEVEL_ANGLE_RAD) {
         return false;
     }
-    if (fabsf(ahrs_view->get_pitch_rad() - desired_pitch_rad) > threshold_mul * cd_to_rad(AUTOTUNE_LEVEL_ANGLE_CD)) {
+    if (fabsf(ahrs_view->get_pitch_rad() - desired_pitch_rad) > threshold_mul * AUTOTUNE_LEVEL_ANGLE_RAD) {
         return false;
     }
-    if (fabsf(wrap_PI(ahrs_view->get_yaw_rad() - desired_yaw_rad)) > threshold_mul * cd_to_rad(AUTOTUNE_LEVEL_ANGLE_CD)) {
+    if (fabsf(wrap_PI(ahrs_view->get_yaw_rad() - desired_yaw_rad)) > threshold_mul * AUTOTUNE_LEVEL_ANGLE_RAD) {
         return false;
     }
-    if (ahrs_view->get_gyro().x > threshold_mul * cd_to_rad(AUTOTUNE_LEVEL_RATE_RP_CD)) {
+    if (fabsf(ahrs_view->get_gyro().x) > threshold_mul * AUTOTUNE_LEVEL_RATE_RP_RADS) {
         return false;
     }
-    if (ahrs_view->get_gyro().y > threshold_mul * cd_to_rad(AUTOTUNE_LEVEL_RATE_RP_CD)) {
+    if (fabsf(ahrs_view->get_gyro().y) > threshold_mul * AUTOTUNE_LEVEL_RATE_RP_RADS) {
         return false;
     }
-    if (ahrs_view->get_gyro().z > threshold_mul * cd_to_rad(AUTOTUNE_LEVEL_RATE_Y_CD)) {
+    if (fabsf(ahrs_view->get_gyro().z) > threshold_mul * AUTOTUNE_LEVEL_RATE_Y_RADS) {
         return false;
     }
     return true;
@@ -363,8 +391,8 @@ bool AC_AutoTune::currently_level()
 // Updates attitude controller targets and processes test results to adjust PID gains.
 void AC_AutoTune::control_attitude()
 {
-    rotation_rate = 0.0f;
-    lean_angle = 0.0f;
+    rotation_rate_rads = 0.0f;
+    lean_angle_rad = 0.0f;
     const float direction_sign = positive_direction ? 1.0f : -1.0f;
     const uint32_t now_ms = AP_HAL::millis();
 
@@ -390,17 +418,17 @@ void AC_AutoTune::control_attitude()
             // Record starting angular position and rate
             switch (axis) {
             case AxisType::ROLL:
-                start_rate = degrees(ahrs_view->get_gyro().x) * 100.0f;
-                start_angle = ahrs_view->roll_sensor;
+                start_rate_rads = ahrs_view->get_gyro().x;
+                start_angle_rad = ahrs_view->get_roll_rad();
                 break;
             case AxisType::PITCH:
-                start_rate = degrees(ahrs_view->get_gyro().y) * 100.0f;
-                start_angle = ahrs_view->pitch_sensor;
+                start_rate_rads = ahrs_view->get_gyro().y;
+                start_angle_rad = ahrs_view->get_pitch_rad();
                 break;
             case AxisType::YAW:
             case AxisType::YAW_D:
-                start_rate = degrees(ahrs_view->get_gyro().z) * 100.0f;
-                start_angle = ahrs_view->yaw_sensor;
+                start_rate_rads = ahrs_view->get_gyro().z;
+                start_angle_rad = ahrs_view->get_yaw_rad();
                 break;
             }
 
@@ -417,8 +445,8 @@ void AC_AutoTune::control_attitude()
         test_run(axis, direction_sign);
 
         // Detect failure due to reverse response or excessive lean angle
-        if (lean_angle <= -angle_lim_neg_rpy_cd() ||
-            attitude_control->lean_angle_deg() * 100 > angle_lim_max_rp_cd()) {
+        if (lean_angle_rad <= -angle_lim_neg_rpy_rad() ||
+            attitude_control->lean_angle_rad() > angle_lim_max_rp_rad()) {
             step = Step::ABORT;
         }
 
@@ -549,6 +577,7 @@ void AC_AutoTune::control_attitude()
         positive_direction = reverse_test_direction();
         step_start_time_ms = now_ms;
         level_start_time_ms = now_ms;
+        level_wait_start_ms = now_ms;
         step_timeout_ms = AUTOTUNE_REQUIRED_LEVEL_TIME_MS;
         break;
     }
@@ -583,6 +612,7 @@ void AC_AutoTune::backup_gains_and_initialise()
     positive_direction = false;
     step_start_time_ms = now_ms;
     level_start_time_ms = now_ms;
+    level_wait_start_ms = now_ms;
     step_scaler = 1.0f;
 
     desired_yaw_rad = ahrs_view->get_yaw_rad();
@@ -683,7 +713,7 @@ bool AC_AutoTune::position_ok(void)
 
     // with EKF use filter status and ekf check
     nav_filter_status filt_status {}; 
-    AP::ahrs().get_filter_status(filt_status);
+    AP::ahrs().get_filter_status_for_configured_backend(filt_status);
 
     // require a good absolute position and EKF must not be in const_pos_mode
     return (filt_status.flags.horiz_pos_abs && !filt_status.flags.const_pos_mode);
@@ -706,7 +736,7 @@ void AC_AutoTune::get_poshold_attitude_rad(float &roll_out_rad, float &pitch_out
 
     if (!have_position) {
         have_position = true;
-        start_position_neu_m = pos_control->get_pos_estimate_NEU_m();
+        start_position_ned_m = pos_control->get_pos_estimate_NED_m();
     }
 
     // don't go past 10 degrees, as autotune result would deteriorate too much
@@ -719,9 +749,9 @@ void AC_AutoTune::get_poshold_attitude_rad(float &roll_out_rad, float &pitch_out
     // target position. That corresponds to a lean angle of 2.5 degrees
     const float yaw_dist_limit_m = 5.0;
 
-    Vector3f pos_error_neu_m = (pos_control->get_pos_estimate_NEU_m() - start_position_neu_m).tofloat();
-    pos_error_neu_m.z = 0;
-    float dist_m = pos_error_neu_m.length();
+    Vector3f pos_error_ned_m = (pos_control->get_pos_estimate_NED_m() - start_position_ned_m).tofloat();
+    pos_error_ned_m.z = 0;
+    float dist_m = pos_error_ned_m.length();
     if (dist_m < 0.10) {
         // don't do anything within 10cm
         return;
@@ -731,7 +761,7 @@ void AC_AutoTune::get_poshold_attitude_rad(float &roll_out_rad, float &pitch_out
       very simple linear controller
      */
     float scaling = constrain_float(angle_max_rad * dist_m / dist_limit_m, 0, angle_max_rad);
-    Vector2f angle_ne(pos_error_neu_m.x, pos_error_neu_m.y);
+    Vector2f angle_ne(pos_error_ned_m.x, pos_error_ned_m.y);
     angle_ne *= scaling / dist_m;
 
     // rotate into body frame
@@ -749,14 +779,14 @@ void AC_AutoTune::get_poshold_attitude_rad(float &roll_out_rad, float &pitch_out
       position. This ensures that autotune doesn't have to deal with
       more than 2.5 degrees of attitude on the axis it is tuning
      */
-    float target_yaw_rad = atan2f(pos_error_neu_m.y, pos_error_neu_m.x);
+    float target_yaw_rad = atan2f(pos_error_ned_m.y, pos_error_ned_m.x);
     if (axis == AxisType::PITCH) {
         // for roll and yaw tuning we point along the wind, for pitch
         // we point across the wind
         target_yaw_rad += radians(90);
     }
     // go to the nearest 180 degree mark, with 5 degree slop to prevent oscillation
-    if (fabsf(yaw_out_rad - target_yaw_rad) > radians(95.0)) {
+    if (fabsf(wrap_PI(yaw_out_rad - target_yaw_rad)) > radians(95.0)) {
         target_yaw_rad += radians(180.0);
     }
 

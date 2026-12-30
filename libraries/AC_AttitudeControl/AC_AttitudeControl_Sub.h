@@ -9,7 +9,7 @@
 // default angle controller PID gains
 // (Sub-specific defaults for parent class)
 #define AC_ATC_SUB_ANGLE_P             6.0f
-#define AC_ATC_SUB_ACCEL_Y_MAX         110000.0f
+#define AC_ATC_SUB_ACCEL_Y_MAX_DEGSS   1100.0f
 
 // default rate controller PID gains
 #define AC_ATC_SUB_RATE_RP_P           0.135f
@@ -27,7 +27,7 @@
 
 class AC_AttitudeControl_Sub : public AC_AttitudeControl {
 public:
-    AC_AttitudeControl_Sub(AP_AHRS_View &ahrs, const AP_MultiCopter &aparm, AP_MotorsMulticopter& motors);
+    AC_AttitudeControl_Sub(AP_AHRS_View &ahrs, AP_MotorsMulticopter& motors);
 
     // empty destructor to suppress compiler warning
     virtual ~AC_AttitudeControl_Sub() {}
@@ -40,14 +40,13 @@ public:
     const AC_PID& get_rate_pitch_pid() const override { return _pid_rate_pitch; }
     const AC_PID& get_rate_yaw_pid() const override { return _pid_rate_yaw; }
 
-    // Update Alt_Hold angle maximum
-    void update_althold_lean_angle_max(float throttle_in) override;
+    // limiting lean angle based on throttle makes no sense for Sub: vertical thrust is
+    // bidirectional around neutral and independent of tilt, so always allow 90 deg
+    void update_althold_lean_angle_max(float throttle_in) override {}
+    float get_althold_lean_angle_max_rad() const override { return radians(90.0f); }
 
     // Set output throttle
     void set_throttle_out(float throttle_in, bool apply_angle_boost, float filt_cutoff) override;
-
-    // Calculate body-frame throttle required to produce the given earth-frame throttle input (accounts for vehicle tilt)
-	float get_throttle_boosted(float throttle_in);
 
     // Set desired throttle vs attitude mixing (actual mix is slewed toward this value over 1~2 seconds)
     // Low values favor pilot/autopilot throttle over attitude control; high values prioritize attitude control
@@ -87,8 +86,6 @@ protected:
     // returns a throttle including compensation for roll/pitch angle
     // throttle value should be 0 ~ 1
     float get_throttle_avg_max(float throttle_in);
-
-    AP_MotorsMulticopter& _motors_multi;
 
     // Roll and Pitch rate PIDs share the same defaults:
     const AC_PID::Defaults rp_defaults {

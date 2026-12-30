@@ -55,6 +55,7 @@ const AP_Param::GroupInfo AP_AdvancedFailsafe::var_info[] = {
     // @Description: This sets a digital output pin which is cycled at 10Hz when termination is not activated. Note that if a FS_TERM_PIN is set then the heartbeat pin will continue to cycle at 10Hz when termination is activated, to allow the termination board to distinguish between autopilot crash and termination. Some common values are given, but see the Wiki's "GPIOs" page for how to determine the pin number for a given autopilot.
     // @User: Advanced
     // @Values: -1:Disabled,49:BB Blue GP0 pin 4,50:AUXOUT1,51:AUXOUT2,52:AUXOUT3,53:AUXOUT4,54:AUXOUT5,55:AUXOUT6,57:BB Blue GP0 pin 3,113:BB Blue GP0 pin 6,116:BB Blue GP0 pin 5
+    // @Range: -1 127
     AP_GROUPINFO("HB_PIN",      1, AP_AdvancedFailsafe, _heartbeat_pin, -1),
 
     // @Param: WP_COMMS
@@ -86,6 +87,7 @@ const AP_Param::GroupInfo AP_AdvancedFailsafe::var_info[] = {
     // @Description: This sets a digital output pin to set high on flight termination. Some common values are given, but see the Wiki's "GPIOs" page for how to determine the pin number for a given autopilot.
     // @User: Advanced
     // @Values: -1:Disabled,49:BB Blue GP0 pin 4,50:AUXOUT1,51:AUXOUT2,52:AUXOUT3,53:AUXOUT4,54:AUXOUT5,55:AUXOUT6,57:BB Blue GP0 pin 3,113:BB Blue GP0 pin 6,116:BB Blue GP0 pin 5
+    // @Range: -1 127
     AP_GROUPINFO("TERM_PIN",    7, AP_AdvancedFailsafe, _terminate_pin,    -1),
 
     // @Param: AMSL_LIMIT
@@ -231,11 +233,7 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
     bool gcs_link_ok = ((now - last_heartbeat_ms) < (_gcs_fail_time_seconds*1000.0f));
     bool gps_lock_ok = ((now - AP::gps().last_fix_time_ms()) < 3000);
 
-    AP_Mission *_mission = AP::mission();
-    if (_mission == nullptr) {
-        return;
-    }
-    AP_Mission &mission = *_mission;
+    AP_Mission &mission = AP::mission();
 
     switch (_state) {
     case STATE_PREFLIGHT:
@@ -370,7 +368,7 @@ AP_AdvancedFailsafe::gps_altitude_ok() const
         return false;
     }
     const AP_GPS &gps = AP::gps();
-    if (gps.status() < AP_GPS::GPS_OK_FIX_3D) {
+    if (gps.status() < AP_GPS_FixType::FIX_3D) {
         return false;
     }
     const auto &location = gps.location();
@@ -423,17 +421,12 @@ AP_AdvancedFailsafe::check_altlimit(void)
  */
 bool AP_AdvancedFailsafe::should_use_comms_hold(void){
     
-    AP_Mission *_mission = AP::mission();
-
-    if (_mission == nullptr) {
-        return false;
-    }
-
     if (_wp_comms_hold <= 0) {
         return false;
     }
 
-    if ((_mission->state() == AP_Mission::MISSION_RUNNING) && _mission->get_in_return_path_flag() && option_is_set(Option::CONTINUE_IF_ALREADY_IN_RETURN_PATH)) {
+    const AP_Mission &_mission = AP::mission();
+    if ((_mission.state() == AP_Mission::MISSION_RUNNING) && _mission.get_in_return_path_flag() && option_is_set(Option::CONTINUE_IF_ALREADY_IN_RETURN_PATH)) {
         return false;
     }
 
@@ -503,7 +496,7 @@ void AP_AdvancedFailsafe::max_range_update(void)
     }
 
     if (!_have_first_location) {
-        if (AP::gps().status() < AP_GPS::GPS_OK_FIX_3D) {
+        if (AP::gps().status() < AP_GPS_FixType::FIX_3D) {
             // wait for 3D fix
             return;
         }
@@ -515,13 +508,13 @@ void AP_AdvancedFailsafe::max_range_update(void)
         _have_first_location = true;
     }
 
-    if (AP::gps().status() < AP_GPS::GPS_OK_FIX_2D) {
+    if (AP::gps().status() < AP_GPS_FixType::FIX_2D) {
         // don't trigger when dead-reckoning
         return;
     }
     
     // check distance from first location
-    float distance_km = _first_location.get_distance(AP::gps().location()) * 0.001;
+    const auto distance_km = _first_location.get_distance(AP::gps().location()) * 0.001;
     if (distance_km > _max_range_km) {
         uint32_t now = AP_HAL::millis();
         if (now - _term_range_notice_ms > 5000) {

@@ -38,11 +38,11 @@ AP_Proximity_SITL::AP_Proximity_SITL(AP_Proximity &_frontend,
     AP_Proximity_Backend(_frontend, _state, _params),
     sitl(AP::sitl())
 {
-    ap_var_type ptype;
-    fence_alt_max = (AP_Float *)AP_Param::find("FENCE_ALT_MAX", &ptype);
-    if (fence_alt_max == nullptr || ptype != AP_PARAM_FLOAT) {
+    AP_Param::FoundParamInfo found;
+    if (!AP_Param::find("FENCE_ALT_MAX", found) || found.var_type != AP_PARAM_FLOAT) {
         AP_HAL::panic("Proximity_SITL: Failed to find FENCE_ALT_MAX");
     }
+    fence_alt_max = (AP_Float *)found.param;
 }
 
 // update the state of the sensor
@@ -118,11 +118,11 @@ bool AP_Proximity_SITL::get_distance_to_fence(float angle_deg, float &distance) 
 }
 
 // get maximum and minimum distances (in meters) of primary sensor
-float AP_Proximity_SITL::distance_max() const
+float AP_Proximity_SITL::distance_max_m() const
 {
     return PROXIMITY_MAX_RANGE;
 }
-float AP_Proximity_SITL::distance_min() const
+float AP_Proximity_SITL::distance_min_m() const
 {
     return 0.0f;
 }

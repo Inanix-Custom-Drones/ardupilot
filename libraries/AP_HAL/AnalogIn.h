@@ -4,6 +4,7 @@
 
 #include "AP_HAL_Namespace.h"
 #include "AP_HAL_Boards.h"
+#include <AP_Common/AP_Common.h>
 
 class AP_HAL::AnalogSource {
 public:
@@ -28,6 +29,8 @@ class AP_HAL::AnalogIn {
 public:
     virtual void init() = 0;
     virtual AP_HAL::AnalogSource* channel(int16_t n) = 0;
+
+    virtual bool valid_analog_pin(uint16_t pin) const { return false; }
 
     // board 5V rail voltage in volts
     virtual float board_voltage(void) = 0;

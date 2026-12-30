@@ -1,5 +1,5 @@
 # hw definition file for processing by chibios_hwdef.py
-# for FlyingmoonF407 hardware
+# for FlyingmoonF407 hardware bootloader
 
 MCU STM32F4xx STM32F407xx
 
@@ -9,15 +9,23 @@ OSCILLATOR_HZ 8000000
 
 STM32_ST_USE_TIMER 5
 
-# flash size
 FLASH_SIZE_KB 1024
+FLASH_RESERVE_START_KB 0
+FLASH_BOOTLOADER_LOAD_KB 16
 
-# order of UARTs (and USB)
-SERIAL_ORDER OTG1 USART5
+SERIAL_ORDER OTG1 UART5
 
 PE3 LED_BOOTLOADER OUTPUT
 PE2 LED_ACTIVITY OUTPUT
 define HAL_LED_ON 1
+# hold the external GPIOs low while the bootloader runs, so a camera trigger, a
+# payload release or an engine start wired active-high does not see a pulse
+PC15 EXTERN_GPIO1 OUTPUT LOW GPIO(1)
+PC14 EXTERN_GPIO2 OUTPUT LOW GPIO(2)
+PC13 EXTERN_GPIO3 OUTPUT LOW GPIO(3)
+PE6  EXTERN_GPIO4 OUTPUT LOW GPIO(4)
+PE4  EXTERN_GPIO5 OUTPUT LOW GPIO(5)
+
 
 PA9 VBUS INPUT
 
@@ -30,13 +38,6 @@ PA14 JTCK-SWCLK SWD
 PC12 UART5_TX UART5 NODMA
 PD2  UART5_RX UART5 NODMA
 
-FLASH_USE_MAX_KB 16
-FLASH_RESERVE_START_KB 0
-
-# location of application code
-FLASH_BOOTLOADER_LOAD_KB 16
-
-# Add CS pins to ensure they are high in bootloader
-PA4 ICM20689_CS CS
+PA4  ICM20689_CS CS
 PB12 FRAM_CS CS SPEED_VERYLOW
 PE15 FLASH_CS CS

@@ -30,9 +30,9 @@ void AP_BattMonitor_Backend::Log_Write_BAT(const uint8_t instance, const uint64_
         instance            : instance,
         voltage             : _state.voltage,
         voltage_resting     : _state.voltage_resting_estimate,
-        current_amps        : has_curr ? _state.current_amps : AP::logger().quiet_nanf(),
-        current_total       : has_curr ? _state.consumed_mah : AP::logger().quiet_nanf(),
-        consumed_wh         : has_curr ? _state.consumed_wh : AP::logger().quiet_nanf(),
+        current_amps        : has_curr ? _state.current_amps : AP_Logger::quiet_nanf(),
+        current_total       : has_curr ? _state.consumed_mah : AP_Logger::quiet_nanf(),
+        consumed_wh         : has_curr ? _state.consumed_wh : AP_Logger::quiet_nanf(),
         temperature         : temperature_cd,
         resistance          : _state.resistance,
         rem_percent         : percent,
@@ -66,6 +66,7 @@ void AP_BattMonitor_Backend::Log_Write_BCL(const uint8_t instance, const uint64_
     AP::logger().WriteBlock(&cell_pkt, sizeof(cell_pkt));
 
 #if AP_BATT_MONITOR_CELLS_MAX > 12
+    static_assert(AP_BATT_MONITOR_CELLS_MAX >= ARRAY_SIZE(cell_pkt.cell_voltages) + 2, "BCL2 logs two cells after BCL");
     if (_state.cell_voltages.cells[12] != UINT16_MAX || _state.cell_voltages.cells[13] != UINT16_MAX)
     {
 // @LoggerMessage: BCL2

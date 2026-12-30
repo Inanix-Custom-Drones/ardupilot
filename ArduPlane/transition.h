@@ -34,7 +34,17 @@ public:
 
     virtual void restart() = 0;
 
-    virtual uint8_t get_log_transition_state() const = 0;
+    // transition state as logged in QTUN.Trn.  Each transition type
+    // has its own range of values so the logged state is unambiguous
+    enum class LogEnum : uint8_t {
+        SLT_AIRSPEED_WAIT          = 0,   // SLT/tiltrotor: waiting for AIRSPEED_MIN; also set when flying VTOL
+        SLT_TIMER                  = 1,   // SLT/tiltrotor: airspeed reached, VTOL motors ramping down over Q_TRANSITION_MS
+        SLT_DONE                   = 2,   // SLT/tiltrotor: transition complete; also set when VTOL on the ground
+        TAILSITTER_ANGLE_WAIT_FW   = 10,  // tailsitter: pitching down to Q_TAILSIT_ANGLE; also set when flying VTOL
+        TAILSITTER_ANGLE_WAIT_VTOL = 11,  // tailsitter: pitching up to Q_TAILSIT_ANG_VT
+        TAILSITTER_DONE            = 12,  // tailsitter: transition to fixed-wing complete
+    };
+    virtual LogEnum get_log_enum() const = 0;
 
     virtual bool active_frwd() const = 0;
 
@@ -53,6 +63,9 @@ public:
     virtual bool set_VTOL_roll_pitch_limit(int32_t& nav_roll_cd, int32_t& nav_pitch_cd) { return false; }
 
     virtual bool allow_weathervane() { return true; }
+
+    // Return true if forward throttle should be allowed for position control, see Q_FWD_THR_USE
+    virtual bool allow_vfwd() const { return true; }
 
     virtual void set_last_fw_pitch(void) {}
 
@@ -85,7 +98,7 @@ public:
 
     void restart() override { transition_state = State::AIRSPEED_WAIT; }
 
-    uint8_t get_log_transition_state() const override { return static_cast<uint8_t>(transition_state); }
+    LogEnum get_log_enum() const override;
 
     bool active_frwd() const override;
 
