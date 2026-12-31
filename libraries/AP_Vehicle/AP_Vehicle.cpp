@@ -252,6 +252,13 @@ const AP_Param::GroupInfo AP_Vehicle::var_info[] = {
 #endif  // AP_NETWORKING_REGISTER_PORT_ENABLED
 #endif // AP_NETWORKING_ENABLED
 
+#if AP_LORA_ENABLED
+    // @Group: LORA_
+    // @Path: ../AP_LoRa/AP_LoRa.cpp
+    // this index is far from the others to leave room for future ArduPilot parameters
+    AP_SUBGROUPINFO(lora, "LORA_", 60, AP_Vehicle, AP_LoRa),
+#endif
+
 #if AP_FILTER_ENABLED
     // @Group: FILT
     // @Path: ../Filter/AP_Filter.cpp
@@ -401,6 +408,12 @@ void AP_Vehicle::setup()
 
 #if AP_NETWORKING_ENABLED
     networking.init();
+#endif
+
+#if AP_LORA_ENABLED
+    // registers a serial port, so this must be done before the MAVLink
+    // channels are created by init_ardupilot()
+    lora.init();
 #endif
 
 #if AP_SCHEDULER_ENABLED
@@ -696,6 +709,9 @@ const AP_Scheduler::Task AP_Vehicle::scheduler_tasks[] = {
 #endif
 #if AP_NETWORKING_ENABLED
     SCHED_TASK_CLASS(AP_Networking, &vehicle.networking,    update,                   10,  50, 238),
+#endif
+#if AP_LORA_ENABLED
+    SCHED_TASK_CLASS(AP_LoRa, &vehicle.lora,                update,                   10, 100, 238),
 #endif
 #if AP_RPM_ENABLED
     SCHED_TASK_CLASS(AP_RPM, &vehicle.rpm_sensor, update,                             50, 100, 239),
