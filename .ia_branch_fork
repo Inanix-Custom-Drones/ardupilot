@@ -14,5 +14,6 @@
 @suffix: inanix
 @suffix: inanix
 @merge: master -> master
+@merge: master_mavlink_lora -> master
 @merge: inanix_4.7_acuated    -> ArduPilot-4.7
 @merge: inanix_4.7   -> ArduPilot-4.7
