@@ -246,7 +246,7 @@ bool AP_Frsky_SPort_Passthrough::is_packet_ready(uint8_t idx, bool queue_empty)
     {
         float a;
         WITH_SEMAPHORE(AP::ahrs().get_semaphore());
-        if (AP::ahrs().airspeed_estimate_true(a)) {
+        if (AP::ahrs().airspeed_TAS(a)) {
             // if we have an airspeed estimate then we have a valid wind estimate
             packet_ready = true;
         }
@@ -512,7 +512,12 @@ uint32_t AP_Frsky_SPort_Passthrough::calc_gps_status(void)
     // GPS horizontal dilution of precision in dm
     gps_status |= prep_number(roundf(gps.get_hdop() * 0.1f),2,1)<<GPS_HDOP_OFFSET;
     // GPS receiver advanced status (0: no advanced fix, 1: GPS_OK_FIX_3D_DGPS, 2: GPS_OK_FIX_3D_RTK_FLOAT, 3: GPS_OK_FIX_3D_RTK_FIXED)
-    gps_status |= ((gps.status() > GPS_STATUS_LIMIT) ? gps.status()-GPS_STATUS_LIMIT : 0)<<GPS_ADVSTATUS_OFFSET;
+    if (gps.status() == AP_GPS::GPS_OK_FIX_TYPE_PPP) {
+        // Use DGPS for PPP; the two-bit field has no PPP value.
+        gps_status |= 1U << GPS_ADVSTATUS_OFFSET;
+    } else {
+        gps_status |= ((gps.status() > GPS_STATUS_LIMIT) ? gps.status()-GPS_STATUS_LIMIT : 0)<<GPS_ADVSTATUS_OFFSET;
+    }
     // Altitude MSL in dm
     const Location &loc = gps.location();
     gps_status |= prep_number(roundf(loc.alt * 0.1f),2,2)<<GPS_ALTMSL_OFFSET;
@@ -655,7 +660,7 @@ uint32_t AP_Frsky_SPort_Passthrough::calc_velandyaw(void)
     {
         WITH_SEMAPHORE(_ahrs.get_semaphore());
         hspeed_m = _ahrs.groundspeed(); // default is to use groundspeed
-        airspeed_estimate_true = AP::ahrs().airspeed_estimate_true(airspeed_m);
+        airspeed_estimate_true = AP::ahrs().airspeed_TAS(airspeed_m);
     }
     bool option_airspeed_enabled = (_frsky_parameters->_options & frsky_options_e::OPTION_AIRSPEED_AND_GROUNDSPEED) != 0;
     // airspeed estimate + airspeed option disabled (default) => send airspeed (we give priority to airspeed over groundspeed)
@@ -688,7 +693,8 @@ uint32_t AP_Frsky_SPort_Passthrough::calc_attiandrng(void)
 
     float roll;
     float pitch;
-    AP::vehicle()->get_osd_roll_pitch_rad(roll,pitch);
+    float yaw;
+    AP::vehicle()->get_osd_attitude_rad(roll, pitch, yaw);
     // roll from [-18000;18000] centidegrees to unsigned 0.2 degree increments [0;1800] (just in case, limit to 2047 (0x7FF) since the value is stored on 11 bits)
     uint32_t attiandrng = ((uint16_t)roundf((roll * RAD_TO_DEG * 100 + 18000) * 0.05f) & ATTIANDRNG_ROLL_LIMIT);
     // pitch from [-9000;9000] centidegrees to unsigned 0.2 degree increments [0;900] (just in case, limit to 1023 (0x3FF) since the value is stored on 10 bits)

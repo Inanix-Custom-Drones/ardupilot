@@ -58,7 +58,6 @@ def ch_dynamic_env(self):
 
     if not _dynamic_env_data:
         _load_dynamic_env_data(self.bld)
-    self.use += ' ch'
     self.env.append_value('INCLUDES', _dynamic_env_data['include_dirs'])
 
 
@@ -173,7 +172,10 @@ class generate_bin(Task.Task):
                 return ret
             return ret
         else:
-            cmd = [self.env.get_flat('OBJCOPY'), '-O', 'binary', self.inputs[0].relpath(),  self.outputs[0].relpath()]
+            # use --gap-fill 0xFF so gaps match erased flash, avoiding CRC
+            # mismatch when loading via GDB vs bootloader/DroneCAN
+            cmd = [self.env.get_flat('OBJCOPY'), '-O', 'binary', '--gap-fill', '0xFF',
+                   self.inputs[0].relpath(), self.outputs[0].relpath()]
             self.exec_command(cmd)
 
     '''list sections and split into two binaries based on section's location in internal, external or in ram'''
@@ -219,8 +221,10 @@ class generate_bin(Task.Task):
         else:
             Logs.error("Couldn't find .text section")
         # create intf binary
+        # use --gap-fill 0xFF so gaps match erased flash, avoiding CRC
+        # mismatch when loading via GDB vs bootloader/DroneCAN
         if len(intf_sections):
-            cmd = "'{}' {} -O binary {} {}".format(self.env.get_flat('OBJCOPY'),
+            cmd = "'{}' {} --gap-fill 0xFF -O binary {} {}".format(self.env.get_flat('OBJCOPY'),
                                                 ' '.join(intf_sections), self.inputs[0].relpath(), self.outputs[0].relpath())
         else:
             cmd = "cp /dev/null {}".format(self.outputs[0].relpath())
@@ -228,7 +232,7 @@ class generate_bin(Task.Task):
         if (ret < 0):
             return ret
         # create extf binary
-        cmd = "'{}' {} -O binary {} {}".format(self.env.get_flat('OBJCOPY'),
+        cmd = "'{}' {} --gap-fill 0xFF -O binary {} {}".format(self.env.get_flat('OBJCOPY'),
                                                 ' '.join(extf_sections), self.inputs[0].relpath(), self.outputs[1].relpath())
         return self.exec_command(cmd)
 
@@ -241,32 +245,99 @@ def to_unsigned(i):
         i += 2**32
     return i
 
-def sign_firmware(image, private_keyfile):
+def sign_firmware(img1, img2, extf_img, private_keyfile):
     '''sign firmware with private key'''
     try:
         import monocypher
     except ImportError:
         Logs.error("Please install monocypher with: python3 -m pip install pymonocypher==3.1.3.2")
-        return None
+        return None, None
 
     if monocypher.__version__ != "3.1.3.2":
         Logs.error("must use monocypher 3.1.3.2, please run: python3 -m pip install pymonocypher==3.1.3.2")
-        return None
+        return None, None
 
     try:
         key = open(private_keyfile, 'r').read()
     except Exception as ex:
         Logs.error("Failed to open %s" % private_keyfile)
-        return None
+        return None, None
     keytype = "PRIVATE_KEYV1:"
     if not key.startswith(keytype):
         Logs.error("Bad private key file %s" % private_keyfile)
-        return None
+        return None, None
     key = base64.b64decode(key[len(keytype):])
-    sig = monocypher.signature_sign(key, image)
+    sig = monocypher.signature_sign(key, img1 + img2)
     sig_len = len(sig)
-    sig_version = 30437
-    return struct.pack("<IQ64s", sig_len+8, sig_version, sig)
+    sig_version_internal_only = 30437
+    signed_descriptor = struct.pack("<IQ64s", sig_len+8, sig_version_internal_only, sig)
+    extf_signature = None
+    if extf_img:
+        signature_domain = b'ArduPilotFwSig2'
+        image_lengths = struct.pack('<III', len(img1), len(img2), len(extf_img))
+        image = signature_domain + image_lengths + img1 + img2 + extf_img
+        extf_sig = monocypher.signature_sign(key, image)
+        extf_signature = struct.pack("<IQ64s", len(extf_sig)+8, 30438, extf_sig)
+    return signed_descriptor, extf_signature
+
+
+def add_elf_load_segment(elf_path, address, size):
+    '''make an ELF section at address available to segment-based loaders'''
+    elf = bytearray(open(elf_path, 'rb').read())
+    if len(elf) < 52 or elf[:6] != b'\x7fELF\x01\x01':
+        raise Errors.WafError("expected a 32-bit little-endian ELF")
+
+    phoff, shoff = struct.unpack_from('<II', elf, 28)
+    phentsize, phnum = struct.unpack_from('<HH', elf, 42)
+    shentsize, shnum = struct.unpack_from('<HH', elf, 46)
+    if phentsize != 32 or shentsize != 40:
+        raise Errors.WafError("unexpected ELF header sizes")
+    if (phoff + phentsize * phnum > len(elf) or
+            shoff + shentsize * shnum > len(elf)):
+        raise Errors.WafError("ELF headers extend past end of file")
+
+    section_offset = None
+    section_header_offset = None
+    first_section_offset = len(elf)
+    for index in range(shnum):
+        header_offset = shoff + index * shentsize
+        section = struct.unpack_from('<IIIIIIIIII', elf, header_offset)
+        section_type, section_address = section[1], section[3]
+        file_offset, section_size = section[4], section[5]
+        if section_type != 8 and section_size != 0:
+            first_section_offset = min(first_section_offset, file_offset)
+        if section_type == 1 and section_address == address and section_size == size:
+            if section_offset is not None:
+                raise Errors.WafError("multiple matching ELF signature sections")
+            section_offset = file_offset
+            section_header_offset = header_offset
+    if section_offset is None:
+        raise Errors.WafError("ELF signature section not found")
+
+    # SHF_ALLOC makes section-based loaders such as GDB include the trailer.
+    section_flags = struct.unpack_from('<I', elf, section_header_offset + 8)[0]
+    struct.pack_into('<I', elf, section_header_offset + 8, section_flags | 2)
+
+    # Segment-based loaders such as OpenOCD only consider PT_LOAD entries.
+    new_header_offset = phoff + phentsize * phnum
+    if new_header_offset + phentsize > first_section_offset:
+        raise Errors.WafError("no room for ELF signature program header")
+    struct.pack_into(
+        '<IIIIIIII', elf, new_header_offset,
+        1, section_offset, address, address, size, size, 4, 1)
+    struct.pack_into('<H', elf, 44, phnum + 1)
+    open(elf_path, 'wb').write(elf)
+
+
+def find_app_descriptor(img, descriptor):
+    """Find the single zero-initialized application descriptor."""
+    marker = descriptor + bytes(16)
+    offset = img.find(marker)
+    if offset == -1:
+        return -1
+    if img.find(marker, offset + 1) != -1:
+        raise Errors.WafError("multiple zero-initialized APP_DESCRIPTOR markers")
+    return offset
 
 
 class set_app_descriptor(Task.Task):
@@ -283,8 +354,13 @@ class set_app_descriptor(Task.Task):
 
         elf_file = self.inputs[0].abspath()
         bin_file = self.inputs[1].abspath()
-        img = open(bin_file, 'rb').read()
-        offset = img.find(descriptor)
+        extf_img = bytearray()
+        if len(self.inputs) > 2:
+            extf_img = bytearray(open(self.inputs[2].abspath(), 'rb').read())
+        img = bytearray(open(bin_file, 'rb').read())
+        extf_signature = None
+        image_size = 0
+        offset = find_app_descriptor(img, descriptor)
         if offset == -1:
             Logs.info("No APP_DESCRIPTOR found")
             return
@@ -301,6 +377,10 @@ class set_app_descriptor(Task.Task):
             desc_len = 92
         else:
             desc_len = 16
+        # version, version_minor and board_id occupy four bytes after
+        # the descriptor body. The external image size follows them and
+        # is covered by both the internal CRC and firmware signature.
+        struct.pack_into('<I', img, offset + desc_len + 4, len(extf_img))
         img1 = bytearray(img[:offset])
         img2 = bytearray(img[offset+desc_len:])
         crc1 = to_unsigned(crc32(img1))
@@ -309,29 +389,55 @@ class set_app_descriptor(Task.Task):
         if self.generator.bld.env.AP_SIGNED_FIRMWARE:
             sig = bytearray([0 for i in range(76)])
             if self.generator.bld.env.PRIVATE_KEY:
-                sig_signed = sign_firmware(img1+img2, self.generator.bld.env.PRIVATE_KEY)
+                sig_signed, extf_signature = sign_firmware(img1, img2, extf_img, self.generator.bld.env.PRIVATE_KEY)
                 if sig_signed:
                     Logs.info("Signed firmware")
                     sig = sig_signed
                 else:
                     self.generator.bld.fatal("Signing failed")
-            desc = struct.pack('<IIII76s', crc1, crc2, len(img), githash, sig)
+            image_size = len(img)
+            desc = struct.pack('<IIII76s', crc1, crc2, image_size, githash, sig)
         else:
             desc = struct.pack('<IIII', crc1, crc2, len(img), githash)
-        img = img[:offset] + desc + img[offset+desc_len:]
+        img[offset:offset+desc_len] = desc
+        if self.generator.bld.env.AP_SIGNED_FIRMWARE and extf_signature:
+            img += extf_signature
         Logs.info("Applying APP_DESCRIPTOR %08x%08x" % (crc1, crc2))
         open(bin_file, 'wb').write(img)
 
-        elf_img = open(elf_file,'rb').read()
-        zero_descriptor = descriptor + struct.pack("<IIII",0,0,0,0)
-        elf_ofs = elf_img.find(zero_descriptor)
+        elf_img = bytearray(open(elf_file,'rb').read())
+        elf_ofs = find_app_descriptor(elf_img, descriptor)
         if elf_ofs == -1:
             Logs.info("No APP_DESCRIPTOR found in elf file")
             return
         elf_ofs += len(descriptor)
-        elf_img = elf_img[:elf_ofs] + desc + elf_img[elf_ofs+desc_len:]
+        elf_img[elf_ofs:elf_ofs+desc_len] = desc
+        struct.pack_into('<I', elf_img, elf_ofs+desc_len+4, len(extf_img))
         Logs.info("Applying APP_DESCRIPTOR %08x%08x to elf" % (crc1, crc2))
         open(elf_file, 'wb').write(elf_img)
+        if extf_signature:
+            # Keep direct ELF loading equivalent to loading the BIN: the
+            # bootloader reads this trailer immediately after the image.
+            signature_path = elf_file + '.extf_signature'
+            open(signature_path, 'wb').write(extf_signature)
+            try:
+                signature_address = 0x08000000 + int(self.env.FLASH_RESERVE_START_KB) * 1024 + image_size
+                command = [
+                    self.env.get_flat('OBJCOPY'),
+                    '--add-section', '.extf_signature=' + signature_path,
+                    '--set-section-flags',
+                    '.extf_signature=readonly,data,contents',
+                    '--change-section-address',
+                    '.extf_signature=0x%08x' % signature_address,
+                    elf_file, elf_file,
+                ]
+                ret = self.exec_command(command)
+                if ret != 0:
+                    return ret
+                add_elf_load_segment(
+                    elf_file, signature_address, len(extf_signature))
+            finally:
+                os.unlink(signature_path)
 
 
 class generate_apj(Task.Task):
@@ -374,6 +480,9 @@ class generate_apj(Task.Task):
             # we omit build_time when we don't have build_dates so that apj
             # file is identical for same git hash and compiler
             d["build_time"] = int(time.time())
+        if self.env.AP_SIGNED_FIRMWARE and self.env.PRIVATE_KEY:
+            # The firmware file was signed during the build process, so set the flag
+            d['signed_firmware'] = True
         apj_file = self.outputs[0].abspath()
         f = open(apj_file, "w")
         f.write(json.dumps(d, indent=4))
@@ -463,7 +572,7 @@ def chibios_firmware(self):
 
     # we need to setup the app descriptor so the bootloader can validate the firmware
     if not self.bld.env.BOOTLOADER:
-        app_descriptor_task = self.create_task('set_app_descriptor', src=[link_output,bin_target[0]])
+        app_descriptor_task = self.create_task('set_app_descriptor', src=[link_output] + bin_target)
         app_descriptor_task.set_run_after(generate_bin_task)
         generate_apj_task.set_run_after(app_descriptor_task)
         if hex_task is not None:
@@ -513,32 +622,6 @@ def setup_canperiph_build(cfg):
         ]
 
     cfg.get_board().with_can = True
-
-def load_env_vars_handle_kv_pair(env, kv_pair):
-    '''handle a key/value pair out of the hwdef generator'''
-    (k, v) = kv_pair
-    if k == 'ROMFS_FILES':
-        env.ROMFS_FILES += v
-        return
-    hal_common.load_env_vars_handle_kv_pair(env, kv_pair)
-
-def load_env_vars(env, hwdef_env):
-    '''load environment variables from the hwdef generator'''
-    hal_common.load_env_vars(env, hwdef_env, kv_handler=load_env_vars_handle_kv_pair)
-
-    if env.DEBUG or env.DEBUG_SYMBOLS:
-        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_DEBUG_SYMBOLS=yes'
-    if env.ENABLE_ASSERTS:
-        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_ASSERTS=yes'
-    if env.ENABLE_MALLOC_GUARD:
-        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_MALLOC_GUARD=yes'
-    if env.ENABLE_STATS:
-        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_STATS=yes'
-    if env.ENABLE_DFU_BOOT and env.BOOTLOADER:
-        env.CHIBIOS_BUILD_FLAGS += ' USE_ASXOPT=-DCRT0_ENTRY_HOOK=TRUE'
-    if env.AP_BOARD_START_TIME:
-        env.CHIBIOS_BUILD_FLAGS += ' AP_BOARD_START_TIME=0x%x' % env.AP_BOARD_START_TIME
-
 
 def setup_optimization(env):
     '''setup optimization flags for build'''
@@ -601,11 +684,25 @@ def configure(cfg):
         env.DEFAULT_PARAMETERS = cfg.options.default_parameters
 
     try:
-        hwdef_env = generate_hwdef_h(env)
+        hwdef_obj = generate_hwdef_h(env)
     except Exception:
         traceback.print_exc()
         cfg.fatal("Failed to process hwdef.dat")
-    load_env_vars(cfg.env, hwdef_env)
+    hal_common.process_hwdef_results(cfg, hwdef_obj)
+
+    if env.DEBUG or env.DEBUG_SYMBOLS:
+        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_DEBUG_SYMBOLS=yes'
+    if env.ENABLE_ASSERTS:
+        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_ASSERTS=yes'
+    if env.ENABLE_MALLOC_GUARD:
+        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_MALLOC_GUARD=yes'
+    if env.ENABLE_STATS:
+        env.CHIBIOS_BUILD_FLAGS += ' ENABLE_STATS=yes'
+    if env.ENABLE_DFU_BOOT and env.BOOTLOADER:
+        env.CHIBIOS_BUILD_FLAGS += ' USE_ASXOPT=-DCRT0_ENTRY_HOOK=TRUE'
+    if env.AP_BOARD_START_TIME:
+        env.CHIBIOS_BUILD_FLAGS += ' AP_BOARD_START_TIME=0x%x' % env.AP_BOARD_START_TIME
+
     if env.HAL_NUM_CAN_IFACES and not env.AP_PERIPH:
         setup_canmgr_build(cfg)
     if env.HAL_NUM_CAN_IFACES and env.AP_PERIPH and not env.BOOTLOADER:
@@ -637,7 +734,7 @@ def generate_hwdef_h(env):
     if env.HWDEF_EXTRA:
         hwdef.append(env.HWDEF_EXTRA)
 
-    c = chibios_hwdef.ChibiOSHWDef(
+    hwdef_obj = chibios_hwdef.ChibiOSHWDef(
         outdir=hwdef_out,
         bootloader=bootloader_flag,
         signed_fw=bool(env.AP_SIGNED_FIRMWARE),
@@ -647,8 +744,9 @@ def generate_hwdef_h(env):
         default_params_filepath=str(env.DEFAULT_PARAMETERS),
         quiet=False,
     )
-    c.run()
-    return c.env_vars
+    hwdef_obj.run()
+
+    return hwdef_obj
 
 def pre_build(bld):
     '''pre-build hook to change dynamic sources'''
@@ -656,14 +754,6 @@ def pre_build(bld):
         bld.get_board().with_can = True
     if bld.env.WITH_LITTLEFS:
         bld.get_board().with_littlefs = True
-    hwdef_h = os.path.join(bld.env.BUILDROOT, 'hwdef.h')
-    if not os.path.exists(hwdef_h):
-        print("Generating hwdef.h")
-        try:
-            generate_hwdef_h(bld.env)
-            # TRAP: env vars are not reloaded!
-        except Exception:
-            bld.fatal("Failed to process hwdef.dat")
     setup_optimization(bld.env)
 
 def build(bld):
@@ -738,7 +828,8 @@ def build(bld):
                  'fopen', 'fflush', 'fwrite', 'fread', 'fputs', 'fgets',
                  'clearerr', 'fseek', 'ferror', 'fclose', 'tmpfile', 'getc', 'ungetc', 'feof',
                 'ftell', 'freopen', 'remove', 'vfprintf', 'vfprintf_r', 'fscanf',
-                '_gettimeofday', '_times', '_times_r', '_gettimeofday_r', 'time', 'clock']
+                '_gettimeofday', '_times', '_times_r', '_gettimeofday_r', 'time', 'clock',
+                'setjmp']
 
     # these functions use global state that is not thread safe
     blacklist += ['gmtime']

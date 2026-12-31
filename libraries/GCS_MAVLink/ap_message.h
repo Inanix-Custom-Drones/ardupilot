@@ -41,7 +41,7 @@ enum ap_message : uint8_t {
     MSG_GPS2_RAW                       =  24,
     MSG_GPS2_RTK                       =  25,
     MSG_SYSTEM_TIME                    =  26,
-    MSG_SERVO_OUT                      =  27,
+    MSG_UNUSED1                        =  27,
     MSG_NEXT_MISSION_REQUEST_WAYPOINTS =  28,
     MSG_NEXT_MISSION_REQUEST_RALLY     =  29,
     MSG_NEXT_MISSION_REQUEST_FENCE     =  30,
@@ -61,7 +61,7 @@ enum ap_message : uint8_t {
     MSG_TERRAIN_REQUEST                =  39,
     MSG_TERRAIN_REPORT                 =  40,
 #endif  // AP_TERRAIN_AVAILABLE
-    MSG_BATTERY2                       =  41,
+    MSG_BATTERY2_UNUSED                =  41,
     MSG_CAMERA_FEEDBACK                =  42,
     MSG_CAMERA_INFORMATION             =  43,
     MSG_CAMERA_SETTINGS                =  44,

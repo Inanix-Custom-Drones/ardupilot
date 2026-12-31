@@ -1,6 +1,11 @@
 #pragma once
 
 #pragma GCC optimize("O2")
+#ifdef __NO_MATH_ERRNO__
+// GCC 10 drops the build's -fno-math-errno at the pragma above and then
+// will not inline helpers defined before it, such as sq()
+#pragma GCC optimize("no-math-errno")
+#endif
 
 #include <AP_NavEKF/AP_Nav_Common.h>
 #include <AP_Math/AP_Math.h>
@@ -136,7 +141,7 @@ private:
     GSF_struct GSF;
 
     // Returns the probability for a selected model assuming a Gaussian error distribution
-    // Used by the Guassian Sum Filter to calculate the weightings when combining the outputs from the bank of EKF's
+    // Used by the Gaussian Sum Filter to calculate the weightings when combining the outputs from the bank of EKF's
     ftype gaussianDensity(const uint8_t mdl_idx) const;
 
     // number of models whose weights underflowed due to excessive

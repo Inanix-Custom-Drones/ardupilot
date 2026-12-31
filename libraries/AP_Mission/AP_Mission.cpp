@@ -649,8 +649,19 @@ bool AP_Mission::set_current_cmd(uint16_t index)
     // if the mission is stopped or completed move the nav_cmd index to the specified point and set the state to stopped
     // so that if the user resumes the mission it will begin at the specified index
     if (_flags.state != MISSION_RUNNING) {
+        // avoid endless loops: a jump loop that holds no nav command, such as a
+        // forever DO_JUMP over do commands, never runs out of repeats and never
+        // reaches a nav command, so the search below would never finish
+        uint8_t max_loops = 255;
+
         // search until we find next nav command or reach end of command list
         while (!_flags.nav_cmd_loaded) {
+            if (max_loops-- == 0) {
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no nav command found, giving up");
+                _nav_cmd.index = AP_MISSION_CMD_INDEX_NONE;
+                return false;
+            }
+
             // get next command
             if (!get_next_cmd(index, cmd, true)) {
                 _nav_cmd.index = AP_MISSION_CMD_INDEX_NONE;
@@ -922,6 +933,7 @@ bool AP_Mission::stored_in_location(uint16_t id)
     case MAV_CMD_NAV_FENCE_CIRCLE_EXCLUSION:
     case MAV_CMD_NAV_FENCE_RETURN_POINT:
     case MAV_CMD_NAV_RALLY_POINT:
+    case MAV_CMD_NAV_ARC_WAYPOINT:
         return true;
     default:
         return false;
@@ -1025,6 +1037,9 @@ MAV_MISSION_RESULT AP_Mission::sanity_check_params(const mavlink_mission_item_in
     case MAV_CMD_NAV_TAKEOFF:
         nan_mask = ~(1 << 3); // param 4 can be nan
         break;
+    case MAV_CMD_NAV_ARC_WAYPOINT:
+        nan_mask = ~((1 << 1) | (1 << 2) | (1 << 3)); // param 2,3 & 4 can be nan
+        break;
     case MAV_CMD_NAV_VTOL_TAKEOFF:
         nan_mask = ~(1 << 3); // param 4 can be nan
         break;
@@ -1096,7 +1111,11 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         cmd.p1 = (passby << 8) | (acp & 0x00FF);
 #else
         // delay at waypoint in seconds (this is for copters???)
-        cmd.p1 = packet.param1;
+        // reject invalid param1 values to prevent floating point exception
+        if (packet.param1 < 0 || packet.param1 > UINT16_MAX) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        cmd.p1 = (uint16_t)packet.param1;
 #endif
     }
     break;
@@ -1164,6 +1183,11 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         cmd.p1 = fabsf(packet.param2);                  // param2 is radius in meters
         cmd.content.location.loiter_ccw = (packet.param2 < 0);
         cmd.content.location.loiter_xtrack = (packet.param4 > 0); // 0 to xtrack from center of waypoint, 1 to xtrack from tangent exit location
+        break;
+
+    case MAV_CMD_NAV_ARC_WAYPOINT:                      // MAV ID: 36
+        cmd.content.location.loiter_ccw = is_negative(packet.param1); // re-use loiter_cw for arc direction
+        cmd.p1 = fabsf(packet.param1);                  // arc angle in deg
         break;
 
     case MAV_CMD_NAV_SPLINE_WAYPOINT:                   // MAV ID: 82
@@ -1685,6 +1709,11 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         packet.param4 = cmd.content.location.loiter_xtrack; // 0 to xtrack from center of waypoint, 1 to xtrack from tangent exit location
         break;
 
+    case MAV_CMD_NAV_ARC_WAYPOINT: {                    // MAV ID: 36
+        const float sign = cmd.content.location.loiter_ccw == 0 ? 1.0 : -1.0; // Mavlink command specifies positiive is CW
+        packet.param1 = float(cmd.p1) * sign;
+        break;
+    }
     case MAV_CMD_NAV_SPLINE_WAYPOINT:                   // MAV ID: 82
         packet.param1 = cmd.p1;                         // delay at waypoint in seconds
         break;
@@ -2065,7 +2094,14 @@ bool AP_Mission::advance_current_nav_cmd(uint16_t starting_index)
     uint8_t max_loops = 255;
 
     // search until we find next nav command or reach end of command list
-    while (!_flags.nav_cmd_loaded && max_loops-- > 0) {
+    while (!_flags.nav_cmd_loaded) {
+        if (max_loops-- == 0) {
+            // infinite loop.  This can happen if there's a loop involving
+            // only nav commands (no DO commands) which won't start()
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Mission: no nav command found, giving up");
+            return false;
+        }
+
         // get next command
         Mission_Command cmd;
         if (!get_next_cmd(cmd_index, cmd, true)) {
@@ -2116,12 +2152,6 @@ bool AP_Mission::advance_current_nav_cmd(uint16_t starting_index)
         }
         // move onto next command
         cmd_index = cmd.index+1;
-    }
-
-    if (max_loops == 0) {
-        // infinite loop.  This can happen if there's a loop involving
-        // only nav commands (no DO commands) which won't start()
-        return false;
     }
 
     // if we have not found a do command then set flag to show there are no do-commands to be run before nav command completes
@@ -2788,6 +2818,8 @@ const char *AP_Mission::Mission_Command::type() const
         return "WP";
     case MAV_CMD_NAV_SPLINE_WAYPOINT:
         return "SplineWP";
+    case MAV_CMD_NAV_ARC_WAYPOINT:
+        return "ArcWP";
     case MAV_CMD_NAV_RETURN_TO_LAUNCH:
         return "RTL";
     case MAV_CMD_NAV_LOITER_UNLIM:

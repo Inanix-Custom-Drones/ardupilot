@@ -252,6 +252,7 @@ bool AP_DDS_Client::update_topic(sensor_msgs_msg_NavSatFix& msg, const uint8_t i
         return true;
     case AP_GPS::GPS_OK_FIX_2D:
     case AP_GPS::GPS_OK_FIX_3D:
+    case AP_GPS::GPS_OK_FIX_TYPE_PPP:
         msg.status.status = 0; // STATUS_FIX
         break;
     case AP_GPS::GPS_OK_FIX_3D_DGPS:
@@ -522,7 +523,7 @@ bool AP_DDS_Client::update_topic(ardupilot_msgs_msg_Airspeed& msg)
     // As a consequence, to follow ROS REP 103, it is necessary to invert Y and Z
     Vector3f true_airspeed_vec_bf;
     bool is_airspeed_available {false};
-    if (ahrs.airspeed_vector_true(true_airspeed_vec_bf)) {
+    if (ahrs.airspeed_vector_TAS(true_airspeed_vec_bf)) {
         msg.true_airspeed.x = true_airspeed_vec_bf[0];
         msg.true_airspeed.y = -true_airspeed_vec_bf[1];
         msg.true_airspeed.z = -true_airspeed_vec_bf[2];
@@ -741,6 +742,7 @@ bool AP_DDS_Client::update_topic(ardupilot_msgs_msg_Status& msg)
     is_message_changed |= (last_status_msg_.failsafe_size != msg.failsafe_size);
     is_message_changed |= (last_status_msg_.external_control != msg.external_control);
 
+    const auto timestamp = AP_HAL::millis64();
     if ( is_message_changed ) {
         last_status_msg_.flying = msg.flying;
         last_status_msg_.armed  = msg.armed;
@@ -748,6 +750,12 @@ bool AP_DDS_Client::update_topic(ardupilot_msgs_msg_Status& msg)
         last_status_msg_.vehicle_type = msg.vehicle_type;
         last_status_msg_.failsafe_size = msg.failsafe_size;
         last_status_msg_.external_control = msg.external_control;
+        last_status_publish_time_ms = timestamp;
+        update_topic(msg.header.stamp);
+        return true;
+    } else if (timestamp - last_status_publish_time_ms > DELAY_STATUS_TOPIC_MS * 5) {
+        // Publish the status message at 2Hz even if no change is detected.
+        last_status_publish_time_ms = timestamp;
         update_topic(msg.header.stamp);
         return true;
     } else {
@@ -1318,10 +1326,15 @@ bool AP_DDS_Client::init_transport()
     bool initTransportStatus = ddsSerialInit();
     is_using_serial = initTransportStatus;
 
+    if (is_using_serial) {
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "%s Using Serial", msg_prefix);
+    }
+
 #if AP_DDS_UDP_ENABLED
     // fallback to UDP if available
     if (!initTransportStatus) {
         initTransportStatus = ddsUdpInit();
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "%s Using UDP", msg_prefix);
     }
 #endif
 
@@ -1424,7 +1437,15 @@ bool AP_DDS_Client::create()
             requests[1] = pub_req_id;
             requests[2] = dwriter_req_id;
 
-            if (!uxr_run_session_until_all_status(&session, requestTimeoutMs, requests, status, nRequests)) {
+            bool success = false;
+            for (uint8_t retry = 0; retry < 3; retry++) {
+                success = uxr_run_session_until_all_status(&session, requestTimeoutMs * (retry + 1), requests, status, nRequests);
+                if (success) {
+                    break;
+                }
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "%s Topic/Pub/Writer session request retry for index '%u'", msg_prefix, i);
+            }
+            if (!success) {
                 GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "%s Topic/Pub/Writer session request failure for index '%u'", msg_prefix, i);
                 for (uint8_t s = 0 ; s < nRequests; s++) {
                     GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "%s Status '%d' result '%u'", msg_prefix, s, status[s]);
@@ -1452,7 +1473,15 @@ bool AP_DDS_Client::create()
             requests[1] = sub_req_id;
             requests[2] = dreader_req_id;
 
-            if (!uxr_run_session_until_all_status(&session, requestTimeoutMs, requests, status, nRequests)) {
+            bool success = false;
+            for (uint8_t retry = 0; retry < 3; retry++) {
+                success = uxr_run_session_until_all_status(&session, requestTimeoutMs * (retry + 1), requests, status, nRequests);
+                if (success) {
+                    break;
+                }
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "%s Topic/Sub/Reader session request retry for index '%u'", msg_prefix, i);
+            }
+            if (!success) {
                 GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "%s Topic/Sub/Reader session request failure for index '%u'", msg_prefix, i);
                 for (uint8_t s = 0 ; s < nRequests; s++) {
                     GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "%s Status '%d' result '%u'", msg_prefix, s, status[s]);
@@ -1484,7 +1513,15 @@ bool AP_DDS_Client::create()
             uint16_t request = replier_req_id;
             uint8_t status;
 
-            if (!uxr_run_session_until_all_status(&session, requestTimeoutMs, &request, &status, 1)) {
+            bool success = false;
+            for (uint8_t retry = 0; retry < 3; retry++) {
+                success = uxr_run_session_until_all_status(&session, requestTimeoutMs * (retry + 1), &request, &status, 1);
+                if (success) {
+                    break;
+                }
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "%s Service/Replier session request retry for index '%u'", msg_prefix, i);
+            }
+            if (!success) {
                 GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "%s Service/Replier session request failure for index '%u'", msg_prefix, i);
                 GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "%s Status result '%u'", msg_prefix, status);
                 // TODO add a failure log message sharing the status results

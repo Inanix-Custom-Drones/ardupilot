@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+
 '''
 Wrapper around elf_diff (https://github.com/noseglasses/elf_diff)
 to create a html report comparing an ArduPilot build across two
@@ -23,12 +25,11 @@ import os
 import pathlib
 import queue
 import shutil
-import string
-import subprocess
 import tempfile
 import threading
 import time
 import board_list
+from build_script_base import BuildScriptBase, VEHICLE_MAP
 
 
 class SizeCompareBranchesResult(object):
@@ -51,30 +52,56 @@ class FeatureCompareBranchesResult(object):
         self.delta_features_out = delta_features_out
 
 
-class SizeCompareBranches(object):
+class SymbolCompareBranchesResult(object):
+    '''object to return results from a symbol comparison'''
+
+    def __init__(self, board, vehicle, added_symbols, removed_symbols):
+        self.board = board
+        self.vehicle = vehicle
+        self.added_symbols = added_symbols
+        self.removed_symbols = removed_symbols
+
+
+class SizeCompareBranches(BuildScriptBase):
     '''script to build and compare branches using elf_diff'''
 
     def __init__(self,
                  branch=None,
                  master_branch="master",
-                 board=["MatekF405-Wing"],
-                 vehicle=["plane"],
+                 board: list | None = None,
+                 vehicle: list | None = None,
                  bin_dir=None,
                  run_elf_diff=True,
                  all_vehicles=False,
-                 exclude_board_glob=[],
+                 exclude_board_glob: list | None = None,
                  all_boards=False,
+                 modified_boards=False,
                  use_merge_base=True,
                  waf_consistent_builds=True,
                  show_empty=True,
                  show_unchanged=True,
-                 extra_hwdef=[],
-                 extra_hwdef_branch=[],
-                 extra_hwdef_master=[],
+                 extra_hwdef: list | None = None,
+                 extra_hwdef_branch: list | None = None,
+                 extra_hwdef_master: list | None = None,
                  parallel_copies=None,
                  jobs=None,
                  features=False,
+                 symbols=False,
                  ):
+        super().__init__()
+
+        if board is None:
+            board = ["MatekF405-Wing"]
+        if vehicle is None:
+            vehicle = ["plane"]
+        if exclude_board_glob is None:
+            exclude_board_glob = []
+        if extra_hwdef is None:
+            extra_hwdef = []
+        if extra_hwdef_branch is None:
+            extra_hwdef_branch = []
+        if extra_hwdef_master is None:
+            extra_hwdef_master = []
 
         if branch is None:
             branch = self.find_current_git_branch_or_sha1()
@@ -97,27 +124,23 @@ class SizeCompareBranches(object):
         self.parallel_copies = parallel_copies
         self.jobs = jobs
         self.features = features
+        self.symbols = symbols
 
         self.boards_by_name = {}
         for board in board_list.BoardList().boards:
             self.boards_by_name[board.name] = board
 
-        # map from vehicle names to binary names
-        self.vehicle_map = {
-            "rover"     : "ardurover",
-            "copter"    : "arducopter",
-            "plane"     : "arduplane",
-            "sub"       : "ardusub",
-            "heli"      : "arducopter-heli",
-            "blimp"     : "blimp",
-            "antennatracker" : "antennatracker",
-            "AP_Periph" : "AP_Periph",
-            "bootloader": "AP_Bootloader",
-            "iofirmware": "iofirmware_highpolh",  # FIXME: lowpolh?
-        }
+        self.vehicle_map = VEHICLE_MAP
 
         if all_boards:
             self.board = sorted(list(self.boards_by_name.keys()), key=lambda x: x.lower())
+        elif modified_boards:
+            self.board = self.find_modified_boards(
+                self.branch, self.master_branch, self.use_merge_base)
+            if not self.board:
+                raise ValueError(
+                    "No modified boards found between %s and %s" %
+                    (self.branch, self.master_branch))
         else:
             # validate boards
             all_boards = set(self.boards_by_name.keys())
@@ -164,9 +187,9 @@ class SizeCompareBranches(object):
             'skyviper-journey',
             'Pixhawk1-1M-bdshot',
             'Pixhawk1-bdshot',
-            'SITL_arm_linux_gnueabihf',
             'RADIX2HD',
             'canzero',
+            't3-gem-o1',
             'CUAV-Pixhack-v3',  # uses USE_BOOTLOADER_FROM_BOARD
             'kha_eth',  # no hwdef-bl.dat
             'TBS-L431-Airspeed',  # uses USE_BOOTLOADER_FROM_BOARD
@@ -194,55 +217,10 @@ class SizeCompareBranches(object):
             'MatekL431-Serial',  # uses USE_BOOTLOADER_FROM_BOARD
         ])
 
-        # blacklist all linux boards for bootloader build:
-        self.bootloader_blacklist.update(self.linux_board_names())
-        # ... and esp32 boards:
-        self.bootloader_blacklist.update(self.esp32_board_names())
-
-    def linux_board_names(self):
-        '''return a list of all Linux board names; FIXME: get this dynamically'''
-        # grep 'class.*[(]linux' Tools/ardupilotwaf/boards.py  | perl -pe "s/class (.*)\(linux\).*/            '\\1',/"
-        return [
-            'navigator',
-            'navigator64',
-            'erleboard',
-            'navio',
-            'navio2',
-            'edge',
-            'zynq',
-            'ocpoc_zynq',
-            'bbbmini',
-            'blue',
-            'pocket',
-            'pxf',
-            'bebop',
-            'vnav',
-            'disco',
-            'erlebrain2',
-            'bhat',
-            'dark',
-            'pxfmini',
-            'aero',
-            'rst_zynq',
-            'obal',
-            'SITL_x86_64_linux_gnu',
-            'canzero',
-            'linux',
-            'pilotpi',
-        ]
-
-    def esp32_board_names(self):
-        return [
-            'esp32buzz',
-            'esp32empty',
-            'esp32tomte76',
-            'esp32nick',
-            'esp32s3devkit',
-            'esp32s3empty',
-            'esp32s3m5stampfly',
-            'esp32icarous',
-            'esp32diy',
-        ]
+        for board_name in self.board:
+            board = self.boards_by_name[board_name]
+            if board.hal in ["Linux", "ESP32", "SITL"]:
+                self.bootloader_blacklist.add(board.name)
 
     def find_bin_dir(self, toolchain_prefix="arm-none-eabi-"):
         '''attempt to find where the arm-none-eabi tools are'''
@@ -251,124 +229,8 @@ class SizeCompareBranches(object):
             return None
         return os.path.dirname(binary)
 
-    # vast amounts of stuff copied into here from build_binaries.py
-
-    def run_program(self, prefix, cmd_list, show_output=True, env=None, show_output_on_error=True, show_command=None, cwd="."):
-        if show_command is None:
-            show_command = True
-
-        cmd = " ".join(cmd_list)
-        if cwd is None:
-            cwd = "."
-        command_debug = f"Running ({cmd}) in ({cwd})"
-        process_failure_content = command_debug + "\n"
-        if show_command:
-            self.progress(command_debug)
-
-        p = subprocess.Popen(
-            cmd_list,
-            stdin=None,
-            stdout=subprocess.PIPE,
-            close_fds=True,
-            stderr=subprocess.STDOUT,
-            cwd=cwd,
-            env=env)
-        output = ""
-        while True:
-            x = p.stdout.readline()
-            if len(x) == 0:
-                returncode = os.waitpid(p.pid, 0)
-                if returncode:
-                    break
-                    # select not available on Windows... probably...
-                time.sleep(0.1)
-                continue
-            x = bytearray(x)
-            x = filter(lambda x : chr(x) in string.printable, x)
-            x = "".join([chr(c) for c in x])
-            output += x
-            process_failure_content += x
-            x = x.rstrip()
-            some_output = "%s: %s" % (prefix, x)
-            if show_output:
-                print(some_output)
-        (_, status) = returncode
-        if status != 0:
-            if not show_output and show_output_on_error:
-                # we were told not to show output, but we just
-                # failed... so show output...
-                print(output)
-            self.progress("Process failed (%s)" %
-                          str(returncode))
-            try:
-                path = pathlib.Path(self.tmpdir, f"process-failure-{int(time.time())}")
-                path.write_text(process_failure_content)
-                self.progress("Wrote process failure file (%s)" % path)
-            except Exception:
-                self.progress("Writing process failure file failed")
-            raise subprocess.CalledProcessError(
-                returncode, cmd_list)
-        return output
-
-    def find_current_git_branch_or_sha1(self):
-        try:
-            output = self.run_git(["symbolic-ref", "--short", "HEAD"])
-            output = output.strip()
-            return output
-        except subprocess.CalledProcessError:
-            pass
-
-        # probably in a detached-head state.  Get a sha1 instead:
-        output = self.run_git(["rev-parse", "--short", "HEAD"])
-        output = output.strip()
-        return output
-
-    def find_git_branch_merge_base(self, branch, master_branch):
-        output = self.run_git(["merge-base", branch, master_branch])
-        output = output.strip()
-        return output
-
-    def run_git(self, args, show_output=True, source_dir=None):
-        '''run git with args git_args; returns git's output'''
-        cmd_list = ["git"]
-        cmd_list.extend(args)
-        return self.run_program("SCB-GIT", cmd_list, show_output=show_output, cwd=source_dir)
-
-    def run_waf(self, args, compiler=None, show_output=True, source_dir=None):
-        # try to modify the environment so we can consistent builds:
-        consistent_build_envs = {
-            "CHIBIOS_GIT_VERSION": "12345678",
-            "GIT_VERSION": "abcdef",
-            "GIT_VERSION_EXTENDED": "0123456789abcdef",
-            "GIT_VERSION_INT": "15",
-        }
-        for (n, v) in consistent_build_envs.items():
-            os.environ[n] = v
-
-        if os.path.exists("waf"):
-            waf = "./waf"
-        else:
-            waf = os.path.join(".", "modules", "waf", "waf-light")
-        cmd_list = [waf]
-        cmd_list.extend(args)
-        env = None
-        if compiler is not None:
-            # default to $HOME/arm-gcc, but allow for any path with AP_GCC_HOME environment variable
-            gcc_home = os.environ.get("AP_GCC_HOME", os.path.join(os.environ["HOME"], "arm-gcc"))
-            gcc_path = os.path.join(gcc_home, compiler, "bin")
-            if os.path.exists(gcc_path):
-                # setup PATH to point at the right compiler, and setup to use ccache
-                env = os.environ.copy()
-                env["PATH"] = gcc_path + ":" + env["PATH"]
-                env["CC"] = "ccache arm-none-eabi-gcc"
-                env["CXX"] = "ccache arm-none-eabi-g++"
-            else:
-                raise Exception("BB-WAF: Missing compiler %s" % gcc_path)
-        self.run_program("SCB-WAF", cmd_list, env=env, show_output=show_output, cwd=source_dir)
-
-    def progress(self, string):
-        '''pretty-print progress'''
-        print("SCB: %s" % string)
+    def progress_prefix(self):
+        return 'SCB'
 
     def build_branch_into_dir(self, board, branch, vehicle, outdir, source_dir=None, extra_hwdef=None, jobs=None):
         self.run_git(["checkout", branch], show_output=False, source_dir=source_dir)
@@ -392,13 +254,16 @@ class SizeCompareBranches(object):
         if jobs is not None:
             waf_configure_args.extend(["-j", str(jobs)])
 
-        self.run_waf(waf_configure_args, show_output=False, source_dir=source_dir)
         # we can't run `./waf copter blimp plane` without error, so do
         # them one-at-a-time:
+        non_bootloader_configure_done : bool = False
         for v in vehicle:
             if v == 'bootloader':
                 # need special configuration directive
                 continue
+            if not non_bootloader_configure_done:
+                self.run_waf(waf_configure_args, show_output=False, source_dir=source_dir)
+                non_bootloader_configure_done = True
             self.run_waf([v], show_output=False, source_dir=source_dir)
         for v in vehicle:
             if v != 'bootloader':
@@ -434,7 +299,12 @@ class SizeCompareBranches(object):
             else:
                 if board_info.is_ap_periph:
                     continue
-                if vehicle.lower() not in [x.lower() for x in board_info.autobuild_targets]:
+                # Map vehicle name to autobuild target name
+                # antennatracker (waf target) -> Tracker (autobuild target)
+                vehicle_for_autobuild = vehicle
+                if vehicle.lower() == 'antennatracker':
+                    vehicle_for_autobuild = 'tracker'
+                if vehicle_for_autobuild.lower() not in [x.lower() for x in board_info.autobuild_targets]:
                     continue
             vehicles_to_build.append(vehicle)
 
@@ -548,7 +418,7 @@ class SizeCompareBranches(object):
             self.outdir = outdir
             self.vehicles_to_build = vehicles_to_build
             self.extra_hwdef_file = extra_hwdef
-            self.toolchain : str = toolchain
+            self.toolchain: str = toolchain
 
         def __str__(self):
             return f"Task({self.board}, {self.commitish}, {self.outdir}, {self.vehicles_to_build}, {self.extra_hwdef_file} {self.toolchain})"  # NOQA:E501
@@ -661,7 +531,7 @@ class SizeCompareBranches(object):
 
             self.run_program("SCB", elf_diff_commandline)
 
-    def pairs_from_task_results(self, task_results : list):
+    def pairs_from_task_results(self, task_results: list):
         pairs = {}
         for res in task_results:
             board = res.board
@@ -686,6 +556,9 @@ class SizeCompareBranches(object):
 
         if self.features:
             self.compare_task_results_features(pairs)
+
+        if self.symbols:
+            self.compare_task_results_symbols(pairs)
 
     def compare_task_results_sizes(self, pairs):
         results = {}
@@ -732,6 +605,10 @@ class SizeCompareBranches(object):
                     result = board_results[vehicle]
                     if isinstance(result, FeatureCompareBranchesResult):
                         cell_value = '"' + "\n".join(result.delta_features_in + result.delta_features_out) + '"'
+                    elif isinstance(result, SymbolCompareBranchesResult):
+                        added = ["+" + s for s in result.added_symbols]
+                        removed = ["-" + s for s in result.removed_symbols]
+                        cell_value = '"' + "\n".join(added + removed) + '"'
                     else:
                         if result.identical:
                             bytes_delta = "*"
@@ -859,7 +736,7 @@ class SizeCompareBranches(object):
         x = ExtractFeatures(path)
         return x.extract()
 
-    def compare_results_features(self, result_master : Result, result_branch : Result):
+    def compare_results_features(self, result_master: Result, result_branch: Result):
         ret = {}
         for vehicle in result_master.vehicle.keys():
             # check for the difference in size (and identicality)
@@ -906,6 +783,46 @@ class SizeCompareBranches(object):
                 # probably incomplete:
                 continue
             results[pair["master"].board] = self.compare_results_features(pair["master"], pair["branch"])
+        print(self.csv_for_results(results))
+
+    def get_symbols(self, path):
+        from extract_features import ExtractFeatures
+        x = ExtractFeatures(path)
+        return set(x.extract_symbols_from_elf(path).symbols.keys())
+
+    def compare_results_symbols(self, result_master: Result, result_branch: Result):
+        ret = {}
+        for vehicle in result_master.vehicle.keys():
+            master_elf_dir = result_master.vehicle[vehicle]["elf_dir"]
+            new_elf_dir = result_branch.vehicle[vehicle]["elf_dir"]
+
+            elf_filename = result_master.vehicle[vehicle]["elf_filename"]
+            master_path = os.path.join(master_elf_dir, elf_filename)
+            new_path = os.path.join(new_elf_dir, elf_filename)
+
+            if not os.path.exists(master_path):
+                continue
+            if not os.path.exists(new_path):
+                continue
+
+            master_symbols = self.get_symbols(master_path)
+            new_symbols = self.get_symbols(new_path)
+
+            added = sorted(new_symbols - master_symbols)
+            removed = sorted(master_symbols - new_symbols)
+
+            board = result_master.board
+            ret[vehicle] = SymbolCompareBranchesResult(board, vehicle, added, removed)
+
+        return ret
+
+    def compare_task_results_symbols(self, pairs):
+        results = {}
+        for pair in pairs.values():
+            if "master" not in pair or "branch" not in pair:
+                # probably incomplete:
+                continue
+            results[pair["master"].board] = self.compare_results_symbols(pair["master"], pair["branch"])
         print(self.csv_for_results(results))
 
     def compare_results_sizes(self, result_master, result_branch):
@@ -1018,6 +935,11 @@ def main():
                       default=False,
                       help="Build all boards")
     parser.add_option("",
+                      "--modified-boards",
+                      action='store_true',
+                      default=False,
+                      help="Build all boards with modified hwdef files")
+    parser.add_option("",
                       "--exclude-board-glob",
                       default=[],
                       action="append",
@@ -1028,6 +950,13 @@ def main():
         default=False,
         action="store_true",
         help="compare features",
+    )
+    parser.add_option(
+        "",
+        "--symbols",
+        default=False,
+        action="store_true",
+        help="compare symbols present in each firmware",
     )
     parser.add_option("",
                       "--all-vehicles",
@@ -1069,6 +998,7 @@ def main():
         run_elf_diff=(cmd_opts.elf_diff),
         all_vehicles=cmd_opts.all_vehicles,
         all_boards=cmd_opts.all_boards,
+        modified_boards=cmd_opts.modified_boards,
         exclude_board_glob=cmd_opts.exclude_board_glob,
         use_merge_base=not cmd_opts.no_merge_base,
         waf_consistent_builds=not cmd_opts.no_waf_consistent_builds,
@@ -1077,6 +1007,7 @@ def main():
         parallel_copies=cmd_opts.parallel_copies,
         jobs=cmd_opts.jobs,
         features=cmd_opts.features,
+        symbols=cmd_opts.symbols,
     )
     x.run()
 

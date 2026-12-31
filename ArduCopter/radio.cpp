@@ -39,6 +39,13 @@ void Copter::init_rc_in()
     // set default dead zones
     default_dead_zones();
 
+    #if FRAME_CONFIG == HELI_FRAME
+        static const struct AP_Param::defaults_table_struct heli_defaults_table[] = {
+            { "RC8_OPTION", 32 }
+        };
+        AP_Param::set_defaults_from_table(heli_defaults_table, ARRAY_SIZE(heli_defaults_table));
+    #endif
+
     // initialise throttle_zero flag
     ap.throttle_zero = true;
 }
@@ -87,8 +94,6 @@ void Copter::read_radio()
     const uint32_t tnow_ms = millis();
 
     if (rc().read_input()) {
-        ap.new_radio_frame = true;
-
         set_throttle_and_failsafe(channel_throttle->get_radio_in());
         set_throttle_zero_flag(channel_throttle->get_control_in());
 

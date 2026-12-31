@@ -22,6 +22,11 @@
 
 #if !defined(HAL_DEBUG_BUILD) || !HAL_DEBUG_BUILD
     #pragma GCC optimize("O2")
+    #ifdef __NO_MATH_ERRNO__
+        // GCC 10 drops the build's -fno-math-errno at the pragma above and
+        // then will not inline helpers defined before it, such as sq()
+        #pragma GCC optimize("no-math-errno")
+    #endif
 #endif
 
 #include <AP_Common/Location.h>
@@ -787,6 +792,9 @@ private:
     static const uint32_t OBS_BUFFER_LENGTH = 5;
     static const uint32_t FLOW_BUFFER_LENGTH = 15;
     static const uint32_t EXTNAV_BUFFER_LENGTH = 15;
+
+    static Matrix24 KH;             // intermediate result used for covariance updates
+    static Matrix24 nextP;          // Predicted covariance matrix before addition of process noise to diagonals
 
     // Variables
     bool statesInitialised;         // boolean true when filter states have been initialised

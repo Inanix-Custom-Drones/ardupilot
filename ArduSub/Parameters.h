@@ -192,7 +192,7 @@ public:
 
         // Misc Sub settings
         k_param_log_bitmask = 165,
-        k_param_angle_max = 167,
+        k_param_angle_max = 167,    // remove
         k_param_rangefinder_gain, // deprecated
         k_param_wp_yaw_behavior = 170,
         k_param_xtrack_angle_limit, // Angle limit for crosstrack correction in Auto modes (degrees)
@@ -405,12 +405,11 @@ public:
     // control over servo output ranges
     SRV_Channels servo_channels;
 
-    AP_Float backup_origin_lat;
-    AP_Float backup_origin_lon;
-    AP_Float backup_origin_alt;
     AP_Float surface_nobaro_thrust;
     Actuators actuators;
 
+    // Used to track parameter conversions
+    AP_Int8 param_conversion_increment;
 };
 
 extern const AP_Param::Info        var_info[];
@@ -418,11 +417,12 @@ extern const AP_Param::Info        var_info[];
 // Sub-specific default parameters
 static const struct AP_Param::defaults_table_struct defaults_table[] = {
     { "BRD_SAFETY_DEFLT",    0 },
-    { "ARMING_CHECK",        uint32_t(AP_Arming::Check::RC) |
-                             uint32_t(AP_Arming::Check::VOLTAGE) |
-                             uint32_t(AP_Arming::Check::BATTERY)},
+    { "ARMING_SKIPCHK",      (~(uint32_t(AP_Arming::Check::RC) |
+                                uint32_t(AP_Arming::Check::VOLTAGE) |
+                                uint32_t(AP_Arming::Check::BATTERY))
+                               ) & ((1U<<24)-1)}, // keep within float range but disable future checks
     { "CIRCLE_RATE",         2.0f},
-    { "ATC_ACCEL_Y_MAX",     110000.0f},
+    { "ATC_ACC_Y_MAX",       1100.0f},
     { "ATC_RATE_Y_MAX",      180.0f},
     { "RC3_TRIM",            1500},
     { "COMPASS_OFFS_MAX",    1000},
@@ -440,10 +440,10 @@ static const struct AP_Param::defaults_table_struct defaults_table[] = {
     { "RC8_OPTION",          213},   // MOUNT1_PITCH
     { "MOT_PWM_MIN",         1100},
     { "MOT_PWM_MAX",         1900},
-    { "PSC_JERK_Z",          50.0f},
-    { "WPNAV_SPEED",         100.0f},
+    { "PSC_D_JERK",          50.0f},
+    { "WP_SPD",              1.0f},
     { "PILOT_SPEED_UP",      100.0f},
-    { "PSC_VELXY_P",         6.0f},
+    { "PSC_NE_VEL_P",         6.0f},
     { "EK3_SRC1_VELZ",       0},
 #if AP_SUB_RC_ENABLED
     { "RC_PROTOCOLS",        0},
@@ -461,7 +461,7 @@ static const struct AP_Param::defaults_table_struct defaults_table[] = {
 #if AP_BARO_PROBE_EXT_PARAMETER_ENABLED
     { "BARO_PROBE_EXT",      768},
 #endif
-    { "SERVO9_FUNCTION",     59},    // k_rcin9, lights 1
+    { "SERVO9_FUNCTION",     181},   // k_lights1
     { "SERVO10_FUNCTION",    7},     // k_mount_tilt
 #endif
 };

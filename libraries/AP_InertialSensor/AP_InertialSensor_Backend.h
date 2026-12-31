@@ -152,6 +152,12 @@ public:
         DEVTYPE_INS_ICM45686 = 0x3B,
         DEVTYPE_INS_SCHA63T  = 0x3C,
         DEVTYPE_INS_IIM42653 = 0x3D,
+        DEVTYPE_INS_LSM6DSV16X  = 0x3E,
+        DEVTYPE_INS_ASM330   = 0x3F,
+        DEVTYPE_INS_ADIS16607 = 0x40,
+        DEVTYPE_INS_ZEROONE_FPGA_SCH16T = 0x41,
+        DEVTYPE_INS_LSM6DSV32X = 0x42,
+        DEVTYPE_INS_LSM6DSK320X = 0x43,
     };
 
 protected:
@@ -177,7 +183,8 @@ protected:
     void _publish_gyro(uint8_t instance, const Vector3f &gyro) __RAMFUNC__; /* front end */
 
     // apply notch and lowpass gyro filters and sample for FFT
-    void apply_gyro_filters(const uint8_t instance, const Vector3f &gyro);
+    // returns this sample filtered, which _gyro_filtered skips when decimating for the rate loop
+    Vector3f apply_gyro_filters(const uint8_t instance, const Vector3f &gyro);
     void save_gyro_window(const uint8_t instance, const Vector3f &gyro, uint8_t phase);
 
     // this should be called every time a new gyro raw sample is

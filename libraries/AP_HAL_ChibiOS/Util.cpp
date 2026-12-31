@@ -20,6 +20,7 @@
 #include <hal.h>
 #include "Util.h"
 #include <ch.h>
+#include <sysperf.h>
 #include "RCOutput.h"
 #include "UARTDriver.h"
 #include "hwdef/common/stm32_util.h"
@@ -42,8 +43,8 @@
 #include <AP_Logger/AP_Logger.h>
 #endif
 
-#if HAL_WITH_IO_MCU
 #include <AP_BoardConfig/AP_BoardConfig.h>
+#if HAL_WITH_IO_MCU
 #include <AP_IOMCU/AP_IOMCU.h>
 extern AP_IOMCU iomcu;
 #endif
@@ -380,14 +381,20 @@ __RAMFUNC__ void Util::thread_info(ExpandingString &str)
 #endif
     // a header to allow for machine parsers to determine format
     const uint32_t isr_stack_size = uint32_t((const uint8_t *)&__main_stack_end__ - (const uint8_t *)&__main_stack_base__);
+#if AP_CPU_IDLE_STATS_ENABLED && HAL_USE_LOAD_MEASURE
+    if (AP_BoardConfig::use_idle_stats()) {
+        str.printf("%-13.13s LOAD=%4.1f%% PEAK=%4.1f%%\n", "ThreadsV3", (sysGetCPUAverageLoad() / 100.0f), (sysGetCPUPeakLoad() / 100.0f));
+    } else
+#endif
+    str.printf("ThreadsV2\n");
 #if HAL_ENABLE_THREAD_STATISTICS
-    str.printf("ThreadsV2\nISR           PRI=255 sp=%p STACK=%u/%u LOAD=%4.1f%%\n",
+    str.printf("ISR           PRI=255 sp=%p STACK=%u/%u LOAD=%4.1f%%\n",
                 &__main_stack_base__,
                 unsigned(stack_free(&__main_stack_base__)),
                 unsigned(isr_stack_size), 100.0f * float(currcore->kernel_stats.m_crit_isr.cumulative) / float(cumulative_cycles));
     currcore->kernel_stats.m_crit_isr.cumulative = 0U;
 #else
-    str.printf("ThreadsV2\nISR           PRI=255 sp=%p STACK=%u/%u\n",
+    str.printf("ISR           PRI=255 sp=%p STACK=%u/%u\n",
                 &__main_stack_base__,
                 unsigned(stack_free(&__main_stack_base__)),
                 unsigned(isr_stack_size));
@@ -430,8 +437,29 @@ __RAMFUNC__ void Util::thread_info(ExpandingString &str)
                     unsigned(stack_free(tp->wabase)), unsigned(total_stack));
 #endif
     }
+#if AP_CPU_IDLE_STATS_ENABLED && HAL_USE_LOAD_MEASURE
+    if (AP_BoardConfig::use_idle_stats()) {
+        sysStopLoadMeasure();
+        sysStartLoadMeasure();
+    }
+#endif
 }
 #endif // CH_DBG_ENABLE_STACK_CHECK == TRUE
+
+// get the system load
+bool Util::get_system_load(float& avg_load, float& peak_load) const
+{
+#if AP_CPU_IDLE_STATS_ENABLED && HAL_USE_LOAD_MEASURE
+    if (AP_BoardConfig::use_idle_stats()) {
+        avg_load = sysGetCPUAverageLoad() / 100.0f;
+        peak_load = sysGetCPUPeakLoad() / 100.0f;
+
+        return true;
+    }
+#endif
+    return false;
+}
+
 
 #if CH_CFG_USE_SEMAPHORES
 // request information on dma contention
@@ -683,25 +711,25 @@ bool Util::get_random_vals(uint8_t* data, size_t size)
 #if HAL_USE_HW_RNG && defined(RNG)
     size_t true_random_vals = stm32_rand_generate_nonblocking(data, size);
     if (true_random_vals != size) {
-        if (!(true_random_vals % 2)) {
+        if ((size - true_random_vals) % sizeof(uint16_t)) {
             data[true_random_vals] = (uint8_t)(get_random16() & 0xFF);
             true_random_vals++;
         }
-        while(true_random_vals < size) {
-            uint16_t val = get_random16();
-            memcpy(&data[true_random_vals], &val, sizeof(uint16_t));
-            true_random_vals+=sizeof(uint16_t);
+        while (true_random_vals < size) {
+            const uint16_t val = get_random16();
+            memcpy(&data[true_random_vals], &val, sizeof(val));
+            true_random_vals += sizeof(val);
         }
     }
 #else
     size_t true_random_vals = 0;
-    while(true_random_vals < size) {
-        uint16_t val = get_random16();
-        memcpy(&data[true_random_vals], &val, sizeof(uint16_t));
-        true_random_vals+=sizeof(uint16_t);
+    while (size - true_random_vals >= sizeof(uint16_t)) {
+        const uint16_t val = get_random16();
+        memcpy(&data[true_random_vals], &val, sizeof(val));
+        true_random_vals += sizeof(val);
     }
-    if (size % 2) {
-        data[size-1] = get_random16() & 0xFF;
+    if (true_random_vals < size) {
+        data[true_random_vals] = get_random16() & 0xFF;
     }
 #endif
     return true;
@@ -783,7 +811,6 @@ size_t Util::last_crash_dump_size() const
         return 0;
     }
     if (size == 0xFFFFFFFF) {
-        GCS_SEND_TEXT(MAV_SEVERITY_ERROR, "Crash Dump incomplete, dumping what we got!");
         size = stm32_crash_dump_max_size();
     }
     return size;

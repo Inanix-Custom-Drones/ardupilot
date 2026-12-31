@@ -17,10 +17,17 @@
 #include <SITL/SIM_VectorNav.h>
 #include <SITL/SIM_MicroStrain.h>
 #include <SITL/SIM_InertialLabs.h>
+#include <SITL/SIM_SensAItion.h>
+#include <SITL/SIM_Aeron.h>
 #include <SITL/SIM_AIS.h>
 #include <SITL/SIM_GPS.h>
 
 #include <SITL/SIM_SerialRangeFinder.h>
+
+#include <SITL/SIM_Siyi_ZT30.h>
+#include <SITL/SIM_Topotek.h>
+#include <SITL/SIM_Viewpro.h>
+#include <SITL/SIM_AVT_CM62.h>
 
 #include <SITL/SIM_Frsky_D.h>
 #include <SITL/SIM_CRSF.h>
@@ -29,6 +36,7 @@
 #include <SITL/SIM_PS_LD06.h>
 #include <SITL/SIM_PS_RPLidarA2.h>
 #include <SITL/SIM_PS_RPLidarA1.h>
+#include <SITL/SIM_PS_RPLidarS2.h>
 #include <SITL/SIM_PS_TeraRangerTower.h>
 #include <SITL/SIM_PS_LightWare_SF45B.h>
 
@@ -74,6 +82,13 @@ public:
     // create a simulated serial device; type of device is given by
     // name parameter
     SITL::SerialDevice *create_serial_sim(const char *name, const char *arg, const uint8_t portNumber);
+
+#if AP_SIM_SERIALDEVICE_NETWORK_ENABLED
+    // create a simulated device which the autopilot connects to over
+    // TCP rather than over a simulated serial port; spec is of the
+    // form NAME:TCPPORT e.g. "topotek:15005"
+    void create_net_serial_sim(const char *spec);
+#endif  // AP_SIM_SERIALDEVICE_NETWORK_ENABLED
 
     // simulated airspeed, sonar and battery monitor
     float sonar_pin_voltage;    // pin 0
@@ -126,11 +141,18 @@ public:
     SITL::PS_RPLidarA2 *rplidara2;
 #endif
 
-    // simulated FETtec OneWire ESCs:
-    SITL::FETtecOneWireESC *fetteconewireesc;
-
+#if AP_SIM_PS_RPLIDARA1_ENABLED
     // simulated RPLidarA1:
     SITL::PS_RPLidarA1 *rplidara1;
+#endif
+
+#if AP_SIM_PS_RPLIDARS2_ENABLED
+    // simulated RPLidarS2:
+    SITL::PS_RPLidarS2 *rplidars2;
+#endif
+
+    // simulated FETtec OneWire ESCs:
+    SITL::FETtecOneWireESC *fetteconewireesc;
 
 #if AP_SIM_PS_LIGHTWARE_SF45B_ENABLED
     // simulated SF45B proximity sensor:
@@ -157,6 +179,14 @@ public:
 
     // simulated InertialLabs INS
     SITL::InertialLabs *inertiallabs;
+
+    // simulated SensAItion system:
+    SITL::SensAItion *sensaition;
+
+#if AP_SIM_AERON_ENABLED
+    // simulated Aeron INS PLX3
+    SITL::Aeron *aeron;
+#endif  // AP_SIM_AERON_ENABLED
 
 #if AP_SIM_JSON_MASTER_ENABLED
     // Ride along instances via JSON SITL backend
@@ -185,6 +215,13 @@ public:
 
     // Simulated ELRS radio
     SITL::ELRS *elrs;
+
+#if AP_SIM_SERIALDEVICE_NETWORK_ENABLED
+    // simulated devices attached to the autopilot via TCP rather than
+    // via a simulated serial port:
+    SITL::SerialDevice *net_serial_sims[4];
+    uint8_t num_net_serial_sims;
+#endif  // AP_SIM_SERIALDEVICE_NETWORK_ENABLED
 
     // returns a voltage between 0V to 5V which should appear as the
     // voltage from the sensor

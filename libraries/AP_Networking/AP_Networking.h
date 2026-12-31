@@ -256,6 +256,9 @@ private:
         bool tx_pending() override {
             return false;
         }
+        bool is_network_port() const override {
+            return true;
+        }
 
         void udp_client_init(void);
         void udp_server_init(void);
@@ -299,7 +302,10 @@ private:
         uint16_t last_udp_connect_port;
         bool have_received;
         bool close_on_recv_error;
+        bool tcp_writes_enabled;
         uint32_t last_udp_srv_recv_time_ms;
+
+        void tcp_disconnect(const char *reason);
 
         // statistics
         uint32_t tx_stats_bytes;
