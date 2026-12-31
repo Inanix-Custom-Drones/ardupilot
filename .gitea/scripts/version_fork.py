@@ -3,7 +3,8 @@
 Compile et publie une version maison d ArduPilot (tag du type Copter-4.7.3-inanix1).
 Appele par .gitea/workflows/fork-version.yml. Bibliotheque standard seulement.
 
-  version_fork.py compiler   compile VERSION pour chaque carte de CARTES, dans version/
+  version_fork.py compiler   compile VERSION pour les cartes de FIRMWARES (une ligne « vehicule : cartes »), dans version/
+                             un tag Copter-... compile les lignes copter et heli, un tag Plane-... la ligne plane, etc.
   version_fork.py publier    joint version/* a la release Gitea, puis a une release GitHub si elle est configuree
 """
 import glob, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
@@ -29,37 +30,48 @@ def compiler():
     if not m:
         stop(f"'{VERSION}' n est pas un nom de version maison (attendu : Copter-4.7.3-inanix1)")
     prefixe, numero, suffixe = m.groups()
-    vehicule = (os.environ.get("VEHICULE") or prefixe).lower()
-    if vehicule not in VEHICULES:
-        stop(f"vehicule '{vehicule}' inconnu ({', '.join(VEHICULES)})")
-    cible, dossier, binaire = VEHICULES[vehicule]
-    fw = re.search(r'#define\s+THISFIRMWARE\s+"([^"]+)"', open(f"{dossier}/version.h").read())
-    if not fw or not fw.group(1).endswith(f"V{numero}"):
-        stop(f"{dossier}/version.h annonce '{fw.group(1) if fw else '?'}', pas la version {numero} : le tag n est pas sur le bon commit")
-    nom = f"{fw.group(1)}-{suffixe}"
-    cartes = os.environ.get("CARTES", "").replace(",", " ").split()
-    if not cartes:
-        stop("aucune carte dans CARTES")
+    # ArduPilot ne publie pas de tag Heli : ce firmware sort du meme code et du meme tag que Copter
+    attendus = {"copter": ["copter", "heli"], "ardusub": ["sub"]}.get(prefixe.lower(), [prefixe.lower()])
+    cartes = {}
+    for ligne in re.split(r"[\n;]", os.environ.get("FIRMWARES", "")):
+        ligne = ligne.split("#", 1)[0].strip()
+        if not ligne:
+            continue
+        nom, _, liste = ligne.partition(":")
+        nom = nom.strip().lower()
+        if nom not in VEHICULES:
+            stop(f"FIRMWARES : vehicule '{nom}' inconnu ({', '.join(VEHICULES)})")
+        cartes.setdefault(nom, []).extend(liste.replace(",", " ").split())
+    if not cartes and os.environ.get("CARTES"):      # ancien reglage : une seule liste de cartes, pour le vehicule du tag
+        cartes = {attendus[0]: os.environ["CARTES"].replace(",", " ").split()}
+    travail = [(v, c) for v in attendus for c in dict.fromkeys(cartes.get(v, []))]
+    if not travail:
+        stop(f"aucune carte pour {' ou '.join(attendus)} dans FIRMWARES")
     shutil.rmtree(SORTIE, ignore_errors=True)
     os.makedirs(SORTIE)
     extra = os.path.abspath(os.path.join(SORTIE, "extra_hwdef.dat"))
-    with open(extra, "w") as fh:      # mecanisme prevu par ArduPilot : le nom apparait dans la station sol et dans les journaux de vol
-        fh.write(f'define AP_CUSTOM_FIRMWARE_STRING "{nom}"\n')
-    for carte in cartes:
-        print(f"=== {nom} pour {carte}", flush=True)
+    for vehicule, carte in travail:
+        cible, dossier, binaire = VEHICULES[vehicule]
+        fw = re.search(r'#define\s+THISFIRMWARE\s+"([^"]+)"', open(f"{dossier}/version.h").read())
+        if not fw or not fw.group(1).endswith(f"V{numero}"):
+            stop(f"{dossier}/version.h annonce '{fw.group(1) if fw else '?'}', pas la version {numero} : le tag n est pas sur le bon commit")
+        nom = f"{fw.group(1)}-{suffixe}"
+        with open(extra, "w") as fh:      # mecanisme prevu par ArduPilot : le nom apparait dans la station sol et dans les journaux de vol
+            fh.write(f'define AP_CUSTOM_FIRMWARE_STRING "{nom}"\n')
+        print(f"=== {nom} ({vehicule}) pour {carte}", flush=True)
         subprocess.run(["./waf", "configure", "--board", carte, f"--extra-hwdef={extra}"], check=True)
         subprocess.run(["./waf", cible], check=True)
         base = f"build/{carte}/bin/{binaire}"
         image = next((p for p in (base + ".bin", base) if os.path.isfile(p)), None)
         if not image or nom.encode() not in open(image, "rb").read():
-            stop(f"le nom '{nom}' est absent du firmware {carte}")
+            stop(f"le nom '{nom}' est absent du firmware {vehicule} {carte}")
         copies = 0
         for fin in (".apj", "_with_bl.hex"):
             if os.path.isfile(base + fin):
-                shutil.copy(base + fin, f"{SORTIE}/{VERSION}_{carte}{fin}")
+                shutil.copy(base + fin, f"{SORTIE}/{VERSION}_{'heli_' if vehicule == 'heli' else ''}{carte}{fin}")
                 copies += 1
         if not copies:
-            stop(f"aucun firmware produit pour {carte}")
+            stop(f"aucun firmware produit pour {vehicule} {carte}")
     os.remove(extra)
     with open(f"{SORTIE}/SHA256SUMS.txt", "w") as fh:
         for p in sorted(glob.glob(f"{SORTIE}/{VERSION}_*")):

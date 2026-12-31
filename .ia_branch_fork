@@ -9,6 +9,9 @@
 
 # Une ligne par fusion a suivre :  MA-BRANCHE -> BRANCHE-D-ORIGINE
 @release: firmware_drones_4.7 -> Copter-4.7.*
+@release: firmware_drones_4.7 -> Plane-4.7.*
+@release: firmware_drones_4.7 -> Rover-4.7.*
+@suffix: inanix
 @suffix: inanix
 @merge: master -> master
 @merge: inanix_4.7_acuated    -> ArduPilot-4.7

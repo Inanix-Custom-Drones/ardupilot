@@ -27,7 +27,13 @@ jobs:
     container: ardupilot/ardupilot-dev-chibios:v0.1.3
     env:
       VERSION: ${{ inputs.version || github.ref_name }}
-      CARTES: "INANIXH743V1"       # <- vos cartes, separees par des espaces
+      # Vos cartes, une ligne par vehicule (plusieurs cartes : separees par des espaces). Supprimez les lignes inutiles.
+      # Un tag Copter-... compile les lignes copter ET heli, un tag Plane-... la ligne plane, un tag Rover-... la ligne rover.
+      FIRMWARES: |
+        copter : INANIXH743V1
+        heli   : INANIXH743V1
+        plane  : INANIXH743V1
+        rover  : INANIXH743V1
       JETON: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Code et sous-modules
