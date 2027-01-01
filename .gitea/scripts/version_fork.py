@@ -132,9 +132,14 @@ def publier():
 
     # --- GitHub : le miroir push de Gitea envoie le tag, mais pas la release ni ses fichiers
     depot, gh = os.environ.get("GH_DEPOT", "").strip().strip("/"), os.environ.get("GH_JETON", "").strip()
-    if not depot or not gh:
-        print("GitHub : non configure (variable FORK_GITHUB_REPO et secret FORK_GITHUB_TOKEN), etape ignoree")
+    if depot.lower() in ("aucun", "non", "none"):
+        print("GitHub : publication desactivee (FORK_GITHUB_REPO = aucun)")
         return
+    manque = [n for n, v in (("la variable FORK_GITHUB_REPO (ex. MON_COMPTE/ardupilot)", depot), ("le secret FORK_GITHUB_TOKEN", gh)) if not v]
+    if manque:       # echec visible : une etape ignoree en silence laissait croire que tout etait publie
+        stop(f"la release Gitea est complete, mais rien n est publie sur GitHub : il manque {' et '.join(manque)}. Gitea > depot > Parametres > "
+             "Actions, puis relancez ce job. Pour ne jamais publier sur GitHub : FORK_GITHUB_REPO = aucun")
+    depot = re.sub(r"^https?://github\.com/|\.git$", "", depot)
     gapi = f"{os.environ.get('GH_API', 'https://api.github.com').rstrip('/')}/repos/{depot}"
     vu = None
     for _ in range(45):

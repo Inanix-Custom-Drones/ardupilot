@@ -54,6 +54,6 @@ jobs:
       - name: Publication sur Gitea et GitHub
         shell: bash
         env:
-          GH_DEPOT: ${{ vars.FORK_GITHUB_REPO }}
+          GH_DEPOT: ${{ vars.FORK_GITHUB_REPO || secrets.FORK_GITHUB_REPO }}
           GH_JETON: ${{ secrets.FORK_GITHUB_TOKEN }}
         run: python3 .gitea/scripts/version_fork.py publier
