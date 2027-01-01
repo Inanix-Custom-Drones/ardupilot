@@ -60,6 +60,7 @@
 #include <AP_KDECAN/AP_KDECAN.h>
 #include <AP_Vehicle/AP_Vehicle.h>
 #include <AP_ICEngine/AP_ICEngine.h>
+#include <AP_LoRa/AP_LoRa.h>
 
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
   #include <AP_CANManager/AP_CANManager.h>
@@ -1169,6 +1170,13 @@ bool AP_Arming::system_checks(bool report)
         AP_ADSB *adsb = AP::ADSB();
         if ((adsb != nullptr) && adsb->enabled() && adsb->init_failed()) {
             check_failed(Check::SYSTEM, report, "ADSB out of memory");
+            return false;
+        }
+#endif
+#if AP_LORA_ENABLED
+        const AP_LoRa *lora = AP::lora();
+        if ((lora != nullptr) && !lora->pre_arm_check(buffer, sizeof(buffer))) {
+            check_failed(Check::SYSTEM, report, "%s", buffer);
             return false;
         }
 #endif

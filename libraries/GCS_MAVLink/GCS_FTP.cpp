@@ -28,6 +28,7 @@
 #include <AP_Filesystem/AP_Filesystem.h>
 #include <AP_HAL/utility/sparse-endian.h>
 #include <AP_BoardConfig/AP_BoardConfig.h>
+#include <AP_LoRa/AP_LoRa.h>
 
 extern const AP_HAL::HAL& hal;
 
@@ -359,6 +360,14 @@ bool GCS_FTP::Session::handle_request(Transaction &request, Transaction &reply)
 
         request.data[sizeof(request.data) - 1] = 0; // ensure the path is null terminated
 
+#if AP_LORA_ENABLED
+        // the encryption key can be uploaded, but not read back
+        if (AP_LoRa::is_key_file((const char *)request.data)) {
+            GCS_FTP::error(reply, FTP_ERROR::FileProtected);
+            break;
+        }
+#endif
+
         // get the file size
         struct stat st;
         if (AP::FS().stat((char *)request.data, &st)) {
@@ -651,6 +660,12 @@ bool GCS_FTP::Session::handle_request(Transaction &request, Transaction &reply)
             break;
         }
         request.data[sizeof(request.data) - 1] = 0; // ensure the 2nd path is null terminated
+#if AP_LORA_ENABLED
+        if (AP_LoRa::is_key_file(filename1)) {
+            GCS_FTP::error(reply, FTP_ERROR::FileProtected);
+            break;
+        }
+#endif
         // remove the file/dir
         if (AP::FS().rename(filename1, filename2) != 0) {
             GCS_FTP::error(reply, FTP_ERROR::FailErrno);

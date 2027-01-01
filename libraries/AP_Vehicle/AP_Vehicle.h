@@ -88,6 +88,11 @@
 
 #include <AP_IBus_Telem/AP_IBus_Telem.h>
 
+#include <AP_LoRa/AP_LoRa_config.h>
+#if AP_LORA_ENABLED
+#include <AP_LoRa/AP_LoRa.h>
+#endif
+
 class AP_DDS_Client;
 
 class AP_Vehicle : public AP_HAL::HAL::Callbacks {
@@ -449,6 +454,11 @@ protected:
 
 #if AP_NETWORKING_ENABLED
     AP_Networking networking;
+#endif
+
+#if AP_LORA_ENABLED
+    // encrypted MAVLink over a LoRa radio
+    AP_LoRa lora;
 #endif
 
 #if HAL_EFI_ENABLED
