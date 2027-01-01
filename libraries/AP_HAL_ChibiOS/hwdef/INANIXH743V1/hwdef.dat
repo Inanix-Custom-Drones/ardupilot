@@ -184,3 +184,20 @@ define HAL_DATAFLASH_LITTLEFS 1
 # Désactiver l'ancien système de logs bruts par blocs
 define HAL_LOGGING_DATAFLASH_ENABLED 0
 
+# ========================================================================
+# CONFIGURATION PUCE_LORA
+# ========================================================================
+
+# PXn : la broche reliée à STM32_CS_EXT1
+PD4  LORA_CS  CS
+
+# SPIx : le bus relié à STM32_SCK, STM32_MISO et STM32_MOSI
+# DEVID1 doit être libre sur ce bus
+SPIDEV lora SPI3 DEVID1 LORA_CS MODE0 8*MHZ 8*MHZ
+
+define AP_LORA_ENABLED 1
+
+#Si broche RST reliée au STM32 :
+#PXn  LORA_NRST  OUTPUT HIGH GPIO(96)
+#define AP_LORA_RESET_PIN 96
+
